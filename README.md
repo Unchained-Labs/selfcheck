@@ -50,7 +50,10 @@ second opinion, wakeups, and switching engines — on the
   yourself as the reviewer, and whatever is waiting on you is reviewed first.
 - **Send it** — approve, request changes or comment on GitHub or GitLab from the
   review page, with the findings you pick on their lines.
-- **Organised by repository** — the sidebar groups reviews by repo; the Home
+- **See what needs you** — the Reviews page shows each PR as a card with its
+  verdict, findings, size and people, split into *to review*, *new commits*,
+  *not sent* and *sent*. Filter by author, reviewer or repository, or switch to
+  a table. The sidebar lists reviews by time or by repository, and the Home
   dashboard shows activity, findings, engine performance and the developers
   you review, and every number on it opens the matching reviews.
 - **Review a branch before you push** — paste a local repository path

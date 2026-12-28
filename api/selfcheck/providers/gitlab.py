@@ -206,6 +206,9 @@ class GitLabProvider:
             for m in mrs
         ]
 
+    async def whoami(self) -> str:
+        return (await self._client.get_json("/user"))["username"]
+
     async def send_review(
         self, ref: PullRef, *, event: str, body: str, comments: list[LineComment], head_sha: str
     ) -> None:
@@ -221,6 +224,18 @@ class GitLabProvider:
                     "you already have unpublished draft comments on this merge request;"
                     " submit or delete them on GitLab first"
                 )
+            approve = event == "approve"
+            if approve:
+                # GitLab answers a second approval with a bare 401, as if the token were bad.
+                approvals = await client.get_json(f"{mr}/approvals")
+                if approvals.get("user_has_approved"):
+                    if not body and not comments:
+                        raise ReviewNotSent("you have already approved this merge request")
+                    approve = False
+                elif approvals.get("user_can_approve") is False:
+                    raise ReviewNotSent("GitLab does not let you approve this merge request:"
+                                        " its approval rules or your role rule it out."
+                                        " You can still comment")
             refs = (await client.get_json(mr)).get("diff_refs") or {}
             notes: list[dict[str, Any]] = [
                 {"note": _inert(c.body), "position": _position(c, refs)} for c in comments
@@ -231,7 +246,7 @@ class GitLabProvider:
             try:
                 for note in notes:
                     created.append((await client.write("POST", drafts, note))["id"])
-                if event == "approve":
+                if approve:
                     await client.write("POST", f"{mr}/approve", {"sha": head_sha})
             except ReviewNotSent:
                 for draft in created:
@@ -245,7 +260,7 @@ class GitLabProvider:
             try:
                 await client.write("POST", f"{drafts}/bulk_publish", state)
             except ReviewNotSent as exc:
-                done = "Approved, but the" if event == "approve" else "The"
+                done = "Approved, but the" if approve else "The"
                 raise ReviewNotSent(
                     f"{done} comments are still unpublished drafts on the merge request: {exc}"
                 ) from exc

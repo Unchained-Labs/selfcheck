@@ -123,6 +123,10 @@ class Provider(Protocol):
     async def list_open_pulls(
         self, repo: RepoRef, limit: int = 50, reviewers: Sequence[str] = ()
     ) -> list[PullSummary]: ...
+    async def whoami(self) -> str:
+        """The account the token belongs to."""
+        ...
+
     async def send_review(
         self, ref: PullRef, *, event: str, body: str, comments: list[LineComment], head_sha: str
     ) -> None: ...

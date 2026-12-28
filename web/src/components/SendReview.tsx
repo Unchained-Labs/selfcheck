@@ -6,7 +6,7 @@ import { timeAgo } from '../lib/time'
 import type { Note, Review, Run, SendEvent, SentReview } from '../lib/types'
 import { Icon, Spinner } from './Icon'
 
-const EVENTS: { id: SendEvent; label: string; action: string; sent: string }[] = [
+export const EVENTS: { id: SendEvent; label: string; action: string; sent: string }[] = [
   { id: 'comment', label: 'Comment', action: 'Send comments to', sent: 'Commented' },
   { id: 'approve', label: 'Approve', action: 'Approve on', sent: 'Approved' },
   { id: 'request_changes', label: 'Request changes', action: 'Request changes on', sent: 'Requested changes' },
@@ -14,12 +14,13 @@ const EVENTS: { id: SendEvent; label: string; action: string; sent: string }[] =
 
 /** The one place selfcheck writes to a forge: you read it, then you send it. */
 export function SendReview({
-  review, run, notes, lastSent, onClose, onSent, onRefused,
+  review, run, notes, lastSent, sendAs, onClose, onSent, onRefused,
 }: {
   review: Review
   run: Run | null
   notes: Note[]
   lastSent: SentReview | null
+  sendAs: string
   onClose: () => void
   onSent: (message: string) => void
   onRefused: () => void
@@ -111,7 +112,7 @@ export function SendReview({
           )}
         </div>
         <div className="foot">
-          <span className="faint">Posted as you, at <span className="mono">{headSha.slice(0, 8)}</span></span>
+          <span className="faint">Posted as {sendAs ? <strong>{sendAs}</strong> : 'you'}, at <span className="mono">{headSha.slice(0, 8)}</span></span>
           <span className="spacer" />
           <button className="btn" disabled={busy} onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy || (event !== 'approve' && !text.trim())} onClick={() => void send()}>

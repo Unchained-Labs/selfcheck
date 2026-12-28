@@ -17,6 +17,21 @@ add your change under **Unreleased** in the same pull request.
 - **Send a review.** Approve, request changes or comment on GitHub or GitLab from
   the review page, with the findings you pick on their lines. Needs a token with
   write access.
+- **Reviews go out as you, and only you.** `SELFCHECK_SEND_AS` pins the account a
+  review may be sent from. "Generated with …" lines are removed, and a review that
+  still names an AI tool or model is refused, unless the change is about it.
+- **Reviews page as cards**, with each PR's summary, verdict, findings, size,
+  branches and reviewers. Tabs show what each one still needs: to review, new
+  commits since the review, not sent, sent. Filter by author, reviewer or
+  repository and sort by time, severity or size. The table is still there.
+- **The sidebar lists reviews by time**, with an author filter. Grouping by
+  repository is one click away.
+
+### Fixed
+
+- Dialogs over a large diff no longer make the page sluggish.
+- Reviews no longer fail with "Separator is found, but chunk is longer than
+  limit" when an engine reads a large file.
 
 ### Changed
 

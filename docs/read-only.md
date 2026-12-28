@@ -26,6 +26,10 @@ to say and easy to get wrong, so here is how it is kept. The test suite asserts 
 7. **Leaving selfcheck.** A note leaves only when you copy or send it. A send is
    pinned to the commit you looked at and refused if new commits landed; on
    GitLab, lines that would run as quick actions (`/merge`) are escaped.
+8. **Your name on it.** `SELFCHECK_SEND_AS` pins the account a review may be sent
+   from; with any other token it is refused. A review never credits a tool:
+   "Generated with …" lines are removed, and text that still names an AI tool or
+   model is refused, unless the change itself is about that tool.
 
 Found a way around any of this? Please report it privately — see
 [SECURITY.md](https://github.com/Unchained-Labs/selfcheck/blob/main/SECURITY.md).

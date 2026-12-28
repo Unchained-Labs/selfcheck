@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { engineLabel, isRunning, nsLabel, repoKey, scheduleLabel, wakeupCovers } from '../lib/labels'
-import { timeAgo } from '../lib/time'
+import { applyFilters, lastUsed, options } from '../lib/filters'
+import { byTime, timeAgo } from '../lib/time'
 import type { ThemePref } from '../lib/theme'
 import type { Review, Severity, Status, Wakeup } from '../lib/types'
 import { Icon, Spinner } from './Icon'
@@ -53,9 +54,46 @@ const THEMES: { pref: ThemePref; icon: string; label: string }[] = [
   { pref: 'dark', icon: 'moon', label: 'Dark' },
 ]
 
-/** When a PR was last reviewed, or added if never. Not `updated_at`: every
- *  background sync bumps that, which would make everything "just now". */
-const lastUsed = (r: Review) => r.latest_run?.created_at || r.created_at || r.updated_at
+function ReviewItem({ r, active, showRepo, onSelect }: {
+  r: Review
+  active: boolean
+  showRepo?: boolean
+  onSelect: (id: string) => void
+}) {
+  return (
+    <button className={`rev-item ${active ? 'active' : ''} ${showRepo ? 'flat' : ''}`} onClick={() => onSelect(r.id)}>
+      <span className={`state-dot ${stateClass(r)}`} title={r.draft ? 'draft' : r.state} />
+      <span className="rev-body">
+        {showRepo && (
+          <span className="rev-where truncate" title={`${r.host}/${r.namespace}/${r.project}`}>
+            <b>{r.project}</b> #{r.number}{r.author && ` · ${r.author}`}
+          </span>
+        )}
+        <span className="rev-line">
+          {!showRepo && <span className="rev-num mono">#{r.number}</span>}
+          <span className="t truncate" title={r.title}>{r.title || r.url}</span>
+        </span>
+        <span className="rev-sub">
+          <SevPills r={r} />
+          {!r.counts?.open && r.latest_run?.status === 'done' && (
+            <span className="clean"><Icon name="check" size={11} /> clean</span>
+          )}
+          {!r.latest_run && <span className="faint">not reviewed</span>}
+          {r.latest_run?.status === 'failed' && <span className="failed">review failed</span>}
+          {!!r.watch && <Icon name="eye" size={11} className="faint" title="Watching for new commits" />}
+          <span className="spacer" />
+          {isRunning(r.latest_run?.status) ? (
+            <span className="running"><Spinner size={11} /> reviewing</span>
+          ) : (
+            <span className="faint" title={`Last reviewed ${lastUsed(r)} · synced ${r.last_synced_at || 'never'}`}>
+              {timeAgo(lastUsed(r))}
+            </span>
+          )}
+        </span>
+      </span>
+    </button>
+  )
+}
 
 export function Sidebar({
   reviews, wakeups, activeId, status, themePref, view,
@@ -74,14 +112,26 @@ export function Sidebar({
   onNewReview: () => void
 }) {
   const [filter, setFilter] = useState('')
+  const [author, setAuthor] = useState('')
+  const [byRepo, setByRepoState] = useState(() => {
+    try { return localStorage.getItem('selfcheck.sidebarOrder') === 'repo' } catch { return false }
+  })
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed)
 
+  const setByRepo = (on: boolean) => {
+    setByRepoState(on)
+    try { localStorage.setItem('selfcheck.sidebarOrder', on ? 'repo' : 'time') } catch { /* private mode */ }
+  }
+
+  const authors = useMemo(() => options(reviews, (r) => [r.author]), [reviews])
+  const shown = useMemo(
+    () => applyFilters(reviews, { q: filter, author }).sort((a, b) => lastUsed(b).localeCompare(lastUsed(a))),
+    [reviews, filter, author],
+  )
+
   const groups = useMemo(() => {
-    const q = filter.trim().toLowerCase()
     const byKey = new Map<string, Group>()
-    for (const r of reviews) {
-      if (q && !`${r.title} ${r.namespace}/${r.project} #${r.number} ${r.author}`
-        .toLowerCase().includes(q)) continue
+    for (const r of shown) {
       const key = repoKey(r)
       let g = byKey.get(key)
       if (!g) {
@@ -95,10 +145,9 @@ export function Sidebar({
     for (const g of byKey.values()) {
       g.wakeup = wakeups.find((w) => repoKey(w) === g.key) ?? wakeups.find((w) => wakeupCovers(w, g.key))
     }
-    // Repos and the PRs inside them both rank by last use.
-    for (const g of byKey.values()) g.reviews.sort((a, b) => lastUsed(b).localeCompare(lastUsed(a)))
+    // Repos rank by last use, as `shown` already ranks the PRs inside them.
     return [...byKey.values()].sort((a, b) => b.latest.localeCompare(a.latest))
-  }, [reviews, wakeups, filter])
+  }, [shown, wakeups])
 
   const toggleGroup = (key: string) =>
     setCollapsed((prev) => {
@@ -163,6 +212,19 @@ export function Sidebar({
               onChange={(e) => setFilter(e.target.value)}
             />
           </div>
+          <div className="side-order">
+            <div className="seg xs" role="radiogroup" aria-label="Order reviews">
+              <button role="radio" aria-checked={!byRepo} className={byRepo ? '' : 'on'}
+                onClick={() => setByRepo(false)} title="Last reviewed first, all repositories together">Recent</button>
+              <button role="radio" aria-checked={byRepo} className={byRepo ? 'on' : ''}
+                onClick={() => setByRepo(true)} title="Grouped by repository">By repo</button>
+            </div>
+            <select className={`input sm ${author ? 'set' : ''}`} value={author} aria-label="Filter by author"
+              onChange={(e) => setAuthor(e.target.value)}>
+              <option value="">Any author</option>
+              {authors.map((a) => <option key={a.value} value={a.value}>{a.value} ({a.count})</option>)}
+            </select>
+          </div>
         </div>
       )}
 
@@ -173,12 +235,24 @@ export function Sidebar({
             to pick new pull requests up from a repository.
           </p>
         )}
-        {reviews.length > 0 && !groups.length && (
-          <p className="side-empty">No tracked review matches “{filter}”.</p>
+        {reviews.length > 0 && !shown.length && (
+          <p className="side-empty">
+            No tracked review matches.{' '}
+            <button className="btn ghost xs" onClick={() => { setFilter(''); setAuthor('') }}>Clear</button>
+          </p>
         )}
 
-        {groups.map((g) => {
-          const isCollapsed = collapsed.has(g.key) && !filter
+        {!byRepo && byTime(shown, lastUsed).map((g) => (
+          <section key={g.label} className="repo-group">
+            <h3 className="time-head">{g.label} <span className="repo-count">{g.items.length}</span></h3>
+            {g.items.map((r) => (
+              <ReviewItem key={r.id} r={r} active={r.id === activeId} showRepo onSelect={onSelect} />
+            ))}
+          </section>
+        ))}
+
+        {byRepo && groups.map((g) => {
+          const isCollapsed = collapsed.has(g.key) && !filter && !author
           const busyCount = g.reviews.filter((r) => isRunning(r.latest_run?.status)).length
           return (
             <section key={g.key} className="repo-group">
@@ -209,35 +283,7 @@ export function Sidebar({
               </div>
 
               {!isCollapsed && g.reviews.map((r) => (
-                <button
-                  key={r.id}
-                  className={`rev-item ${r.id === activeId ? 'active' : ''}`}
-                  onClick={() => onSelect(r.id)}
-                >
-                  <span className={`state-dot ${stateClass(r)}`} title={r.draft ? 'draft' : r.state} />
-                  <span className="rev-body">
-                    <span className="rev-line">
-                      <span className="rev-num mono">#{r.number}</span>
-                      <span className="t truncate" title={r.title}>{r.title || r.url}</span>
-                    </span>
-                    <span className="rev-sub">
-                      <SevPills r={r} />
-                      {!r.counts?.open && r.latest_run?.status === 'done' && (
-                        <span className="clean"><Icon name="check" size={11} /> clean</span>
-                      )}
-                      {!r.latest_run && <span className="faint">not reviewed</span>}
-                      {!!r.watch && <Icon name="eye" size={11} className="faint" title="Watching for new commits" />}
-                      <span className="spacer" />
-                      {isRunning(r.latest_run?.status) ? (
-                        <span className="running"><Spinner size={11} /> reviewing</span>
-                      ) : (
-                        <span className="faint" title={`Last reviewed ${lastUsed(r)} · synced ${r.last_synced_at || 'never'}`}>
-                          {timeAgo(lastUsed(r))}
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                </button>
+                <ReviewItem key={r.id} r={r} active={r.id === activeId} onSelect={onSelect} />
               ))}
             </section>
           )

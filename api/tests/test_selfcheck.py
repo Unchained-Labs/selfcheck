@@ -1312,6 +1312,9 @@ diff --git a/a.py b/a.py
 
 def _sendable(temp_db, monkeypatch, url):
     from selfcheck import service
+    from selfcheck.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "send_as_raw", "")  # not the developer's own .env
 
     rid = service.create_or_get_review(url)["id"]
     with temp_db.tx() as c:
@@ -1351,6 +1354,9 @@ def test_send_to_github_is_one_review_pinned_to_the_commit(temp_db, monkeypatch)
     assert payload["body"].startswith("Please fix") and "`a.py:99`" in payload["body"]
     assert sent["inline"] == 3 and sent["in_body"] == 1
     assert sending.last_sent(rid)["event"] == "request_changes"
+    from selfcheck.routes.reviews import list_reviews
+    [listed] = [r for r in list_reviews()["reviews"] if r["id"] == rid]
+    assert listed["last_sent"] == sending.last_sent(rid)
 
 
 def test_send_refuses_what_you_have_not_seen(temp_db, monkeypatch):
@@ -1366,7 +1372,78 @@ def test_send_refuses_what_you_have_not_seen(temp_db, monkeypatch):
     assert calls == [] and sending.last_sent(rid) is None
 
 
-def _gitlab(refuse="", drafts=()):
+@pytest.mark.parametrize("text", [
+    "Looks fine.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+    "Looks fine.\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    "Looks fine.\n_Reviewed by acme-7b_",
+])
+def test_send_drops_tool_credits(temp_db, monkeypatch, text):
+    from selfcheck import sending, service
+
+    rid, ids = _sendable(temp_db, monkeypatch, "gh:o/r#5")
+    monkeypatch.setattr(service, "list_runs", lambda _rid: [{"model": "acme-7b"}, {"model": "auto"}])
+    with temp_db.tx() as c:
+        c.execute("UPDATE notes SET body=? WHERE id=?", (text, ids[0]))
+    calls = _forge(monkeypatch, lambda *_: {"id": 1})
+    asyncio.run(sending.send_review(rid, event="comment", head_sha="h1", body=text, note_ids=ids[:1]))
+    [(_, _, payload)] = calls
+    assert payload["body"] == "Looks fine."
+    sent = payload["comments"][0]["body"].lower()
+    assert "looks fine." in sent and not any(w in sent for w in ("claude", "acme", "generated", "co-auth"))
+
+
+def test_send_refuses_text_that_names_a_tool(temp_db, monkeypatch):
+    from selfcheck import sending
+
+    rid, ids = _sendable(temp_db, monkeypatch, "gh:o/r#5")
+    calls = _forge(monkeypatch, lambda *_: {"id": 1})
+
+    def send(body, note_ids=()):
+        asyncio.run(sending.send_review(
+            rid, event="comment", head_sha="h1", body=body, note_ids=list(note_ids)))
+
+    for body in ("As an AI, I would rename this", "API Error: Opus 5's safeguards", "Claude thinks so",
+                 "This review was generated with Claude."):
+        with pytest.raises(sending.CannotSend, match="the message mentions"):
+            send(body)
+    with temp_db.tx() as c:
+        c.execute("UPDATE notes SET suggestion='# from ChatGPT' WHERE id=?", (ids[0],))
+    with pytest.raises(sending.CannotSend, match="the note “added” mentions"):
+        send("ok", ids[:1])
+    assert calls == []
+
+    # A change about a tool can be discussed, but still not credited to it.
+    with temp_db.tx() as c:
+        c.execute("UPDATE reviews SET title='Bump the Claude SDK' WHERE id=?", (rid,))
+    send("The Claude client is never closed")
+    assert len(calls) == 1
+    with pytest.raises(sending.CannotSend):
+        send("Nice. This was written by Claude")
+    send("The auto cursor is opposite the haikus table")  # ordinary words are fine
+    assert len(calls) == 2
+
+
+def test_send_only_from_the_pinned_account(temp_db, monkeypatch):
+    from selfcheck import sending
+    from selfcheck.config import get_settings
+
+    rid, _ = _sendable(temp_db, monkeypatch, "gh:o/r#5")
+    calls = _forge(monkeypatch, lambda method, *_: {"login": "Octocat"} if method == "GET" else {"id": 1})
+
+    def send():
+        asyncio.run(sending.send_review(rid, event="approve", head_sha="h1"))
+
+    for pinned in ("github.com=someone", "gitlab.com=octocat", "octocat"):
+        monkeypatch.setattr(get_settings(), "send_as_raw", pinned)
+        with pytest.raises(sending.CannotSend):
+            send()
+    assert all(m == "GET" for m, _, _ in calls)
+    monkeypatch.setattr(get_settings(), "send_as_raw", "gitlab.com=x, github.com=@octocat")
+    send()
+    assert calls[-1][0] == "POST"
+
+
+def _gitlab(refuse="", drafts=(), approvals=None):
     import httpx
 
     def handler(method, path, _params, _json):
@@ -1374,6 +1451,8 @@ def _gitlab(refuse="", drafts=()):
             return httpx.Response(401, json={"message": "401 Unauthorized"})
         if method == "GET" and path.endswith("draft_notes"):
             return list(drafts)
+        if method == "GET" and path.endswith("/approvals"):
+            return approvals or {}
         if method == "GET":
             return {"diff_refs": {"base_sha": "b1", "start_sha": "s1", "head_sha": "h1"}}
         return httpx.Response(204) if method == "DELETE" or "bulk" in path else {"id": 42}
@@ -1418,6 +1497,46 @@ def test_send_to_gitlab_leaves_nothing_behind_when_refused(temp_db, monkeypatch)
         asyncio.run(sending.send_review(rid, event="comment", head_sha="h1", body="hi"))
     assert all(m == "GET" for m, _, _ in calls)
     assert sending.last_sent(rid) is None
+
+
+def test_approving_on_gitlab_when_you_already_have_or_may_not(temp_db, monkeypatch):
+    from selfcheck import sending
+    from selfcheck.providers import ReviewNotSent
+
+    rid, _ = _sendable(temp_db, monkeypatch, "gl:g/p!5")
+
+    def approve(approvals, body=""):
+        with monkeypatch.context() as m:
+            calls = _forge(m, _gitlab(refuse="/approve", approvals=approvals))
+            try:
+                asyncio.run(sending.send_review(rid, event="approve", head_sha="h1", body=body))
+            except ReviewNotSent as exc:
+                assert all(c[0] == "GET" for c in calls), "refused before anything is written"
+                return str(exc)
+            return [p.rsplit("/", 1)[1] for method, p, _ in calls if method != "GET"]
+
+    done = {"user_has_approved": True, "user_can_approve": False}
+    assert approve(done, "one more thing") == ["draft_notes", "bulk_publish"]
+    assert "already approved" in approve(done)
+    assert "does not let you approve" in approve({"user_has_approved": False, "user_can_approve": False}, "ok")
+
+
+def test_engine_output_may_have_very_long_lines():
+    import os
+    import sys
+
+    from selfcheck import subproc
+
+    seen = []
+
+    async def on_message(msg):
+        seen.append(len(msg["file"]))
+
+    code = "import json; print(json.dumps({'file': 'x' * 300_000})); print(json.dumps({'file': 'y'}))"
+    out = asyncio.run(subproc.run_cli(
+        [sys.executable, "-c", code], stdin_text=None, cwd=None, env=dict(os.environ),
+        log_path=None, on_message=on_message, timeout=30))
+    assert not out.error and seen == [300_000, 1]
 
 
 # ── analytics ──────────────────────────────────────────────────────────────

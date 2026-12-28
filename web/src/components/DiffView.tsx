@@ -33,6 +33,8 @@ interface Props {
 }
 
 const EXPAND_STEP = 20
+// One shared array: a fresh `[]` per render would defeat DiffFileView's memo.
+const NO_NOTES: Note[] = []
 
 /* ── helpers ───────────────────────────────────────────────────────────── */
 
@@ -715,7 +717,7 @@ export function DiffView({
           key={f.path}
           reviewId={reviewId}
           file={f}
-          notes={byFile.get(f.path) ?? []}
+          notes={byFile.get(f.path) ?? NO_NOTES}
           viewed={!!viewed[f.path]}
           options={options}
           theme={theme}

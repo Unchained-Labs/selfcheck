@@ -19,6 +19,8 @@ properly, and write notes back.
   `POST /api/reviews/{id}/send` is off limits too: it is the user's Send button.
 - **Never modify the checkout.** It is chmod'ed read-only on purpose. Do not
   work around that. You are reviewing, not fixing.
+- **Never credit a tool.** Notes and summaries are sent under the user's name:
+  no "Generated with …", no mention of yourself, an AI, a model or selfcheck.
 - If the user wants the review posted somewhere, point them to **Send…** on
   the review page, or hand them the markdown from `export.md`.
 

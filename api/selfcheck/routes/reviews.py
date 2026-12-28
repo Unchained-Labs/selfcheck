@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from .. import exporting, sending, service, workspace
+from ..config import get_settings
 from ..models import AddReview, FileViewed, ReviewFlags, SendReview
 from ..providers import UnsupportedUrl
 from ..providers.local import looks_local
@@ -17,7 +18,9 @@ router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 
 @router.get("", summary="List every tracked pull/merge request")
 def list_reviews(include_archived: bool = False) -> dict[str, Any]:
-    return {"reviews": service.list_reviews(include_archived)}
+    sent = sending.last_sent_by_review()
+    return {"reviews": [{**r, "last_sent": sent.get(r["id"])}
+                        for r in service.list_reviews(include_archived)]}
 
 
 @router.post("", status_code=201,
@@ -64,6 +67,7 @@ async def get_review(review_id: str) -> dict[str, Any]:
         "latest_run": service.latest_run(review_id),
         "runs": service.list_runs(review_id),
         "last_sent": sending.last_sent(review_id),
+        "send_as": get_settings().send_as.get(review["host"].lower(), ""),
     }
 
 

@@ -68,6 +68,10 @@ class Settings(BaseSettings):
 
     watch_interval_seconds: int = Field(default=300, alias="SELFCHECK_WATCH_INTERVAL_SECONDS")
 
+    # The only account a review may be sent from, per host:
+    # "github.com=octocat,gitlab.com=octo". Empty: whoever the token belongs to.
+    send_as_raw: str = Field(default="", alias="SELFCHECK_SEND_AS")
+
     # Comma-separated list of extra origins allowed to call the API.
     extra_cors_origins: str = Field(default="", alias="SELFCHECK_CORS_ORIGINS")
 
@@ -92,6 +96,11 @@ class Settings(BaseSettings):
         if self.gitlab_token:
             out.setdefault("gitlab.com", self.gitlab_token)
         return out
+
+    @property
+    def send_as(self) -> dict[str, str]:
+        pairs = (p.partition("=") for p in self.send_as_raw.split(",") if p.strip())
+        return {h.strip().lower(): user.strip().lstrip("@") for h, _, user in pairs}
 
     def token_for(self, host: str) -> str:
         return self.host_tokens.get(host.lower(), "")

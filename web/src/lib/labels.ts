@@ -12,6 +12,8 @@ export const MODE_ICON: Record<Mode, string> = {
   thorough: 'search',
 }
 
+export const VERDICT: Record<string, string> = { looks_good: 'Looks good', comments: 'Comments', needs_work: 'Needs work' }
+
 export const ENGINE_SHORT: Record<string, string> = {
   claude: 'Claude Code',
   codex: 'Codex',

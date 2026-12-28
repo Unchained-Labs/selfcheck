@@ -931,6 +931,7 @@ export function App() {
                 run={latestRun}
                 notes={openNotes}
                 lastSent={detail?.last_sent ?? null}
+                sendAs={detail?.send_as ?? ''}
                 onClose={() => setSending(false)}
                 onSent={(message) => { setSending(false); refreshDetail(); flash(message) }}
                 onRefused={refreshDetail}

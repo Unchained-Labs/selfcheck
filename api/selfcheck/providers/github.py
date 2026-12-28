@@ -127,6 +127,9 @@ class GitHubProvider:
             for pull in found
         ]
 
+    async def whoami(self) -> str:
+        return (await self._client.get_json("/user"))["login"]
+
     async def send_review(
         self, ref: PullRef, *, event: str, body: str, comments: list[LineComment], head_sha: str
     ) -> None:
