@@ -12,6 +12,8 @@ export const MODE_ICON: Record<Mode, string> = {
   thorough: 'search',
 }
 
+export const VERDICT: Record<string, string> = { looks_good: 'Looks good', comments: 'Comments', needs_work: 'Needs work' }
+
 export const ENGINE_SHORT: Record<string, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
@@ -42,6 +44,26 @@ export function effectiveChoice(review: Review | null, status: Status | null): {
 
 export function repoKey(r: { host: string; namespace: string; project: string }): string {
   return `${r.host}/${r.namespace}/${r.project}`
+}
+
+/** Repository path without the host; a top-level GitLab group has no namespace. */
+export function repoPath(r: { namespace: string; project: string }): string {
+  return r.namespace ? `${r.namespace}/${r.project}` : r.project
+}
+
+/** What to call a wakeup: one that follows reviewers may cover a whole host. */
+export function wakeupName(w: { host: string; namespace: string; project: string }): string {
+  return repoPath(w) || w.host
+}
+
+/** Whether a wakeup covers the repository with this `repoKey`: the repository
+ *  itself, or any project under it when the wakeup names a GitLab group. */
+export function wakeupCovers(
+  w: { host: string; namespace: string; project: string },
+  key: string,
+): boolean {
+  const mine = `${w.host}/${repoPath(w)}`
+  return key === mine || key.startsWith(`${mine}/`)
 }
 
 /** How to show where a repository lives. A local repository's namespace is

@@ -21,6 +21,31 @@ export function timeAgo(iso: string | null | undefined): string {
   return new Date(then).toLocaleDateString()
 }
 
+/** The heading a time falls under in a list ordered by time. */
+export function timeBucket(iso: string): string {
+  const then = new Date(iso)
+  if (Number.isNaN(then.getTime())) return 'Unknown'
+  const midnight = new Date()
+  midnight.setHours(0, 0, 0, 0)
+  if (then >= midnight) return 'Today'
+  midnight.setDate(midnight.getDate() - 1)
+  if (then >= midnight) return 'Yesterday'
+  midnight.setDate(midnight.getDate() - 5)
+  if (then >= midnight) return 'Last 7 days'
+  return then.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+}
+
+/** Split an already sorted list at each new time heading. */
+export function byTime<T>(items: T[], at: (item: T) => string): { label: string; items: T[] }[] {
+  const out: { label: string; items: T[] }[] = []
+  for (const item of items) {
+    const label = timeBucket(at(item))
+    if (out[out.length - 1]?.label === label) out[out.length - 1].items.push(item)
+    else out.push({ label, items: [item] })
+  }
+  return out
+}
+
 export function duration(ms: number): string {
   if (!ms) return ''
   if (ms < 1000) return `${ms}ms`

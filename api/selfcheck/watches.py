@@ -4,7 +4,12 @@ A wakeup lists the repository's open pull requests (a GET, like everything
 else selfcheck sends to a forge), starts tracking the ones it has not seen, and
 queues a review of each in the wakeup's mode and engine. With
 `rereview_on_push`, a tracked PR whose head moved since its last review is
-reviewed again at the same cadence.
+reviewed again at the same cadence. A GitLab wakeup may name a group instead of
+a project; it then covers every project under the group, subgroups included.
+
+With `reviewers` set, it covers the open PRs waiting on those people instead:
+any age, tracked or not, as long as selfcheck has never reviewed them. Such a
+wakeup may name just a host, to follow someone across every repository.
 
 Spending is bounded on purpose: `max_per_check` caps the reviews one check
 starts (the rest wait for the next one), PRs opened before the wakeup existed
@@ -24,6 +29,7 @@ from .providers import PullSummary, RepoRef, get_provider, parse_repo_url
 
 MIN_INTERVAL = 15
 _DAILY_AT = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_USERNAME = re.compile(r"[\w.-]+(/[\w.-]+)?")   # or a GitHub org/team
 _checking: set[str] = set()
 
 
@@ -64,6 +70,10 @@ def next_check(watch: dict[str, Any], after: datetime | None = None) -> str:
 
 # ── CRUD ──────────────────────────────────────────────────────────────────
 
+def _names(raw: str) -> list[str]:
+    return [n.strip() for n in (raw or "").split(",") if n.strip()]
+
+
 def _clean(fields: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "interval_minutes" in fields and fields["interval_minutes"] is not None:
@@ -87,20 +97,30 @@ def _clean(fields: dict[str, Any]) -> dict[str, Any]:
     for text in ("target_branch", "authors"):
         if fields.get(text) is not None:
             out[text] = str(fields[text]).strip()
+    if fields.get("reviewers") is not None:
+        names = [n.lstrip("@") for n in _names(str(fields["reviewers"]))]
+        for name in names:
+            if not _USERNAME.fullmatch(name):
+                raise WatchError(f"{name!r} is not a username (the @handle, not the display name)")
+        out["reviewers"] = ", ".join(names)
     if fields.get("max_per_check") is not None:
         out["max_per_check"] = min(25, max(1, int(fields["max_per_check"])))
     return out
 
 
+def _reviews_under(repo: RepoRef, *, archived: bool = True) -> list[dict[str, Any]]:
+    """Reviews of PRs in this repository, or in any project under a GitLab group."""
+    rows = db.get_conn().execute(
+        "SELECT * FROM reviews WHERE host=?" + ("" if archived else " AND archived=0"),
+        (repo.host,),
+    ).fetchall()
+    return [dict(r) for r in rows if repo.contains(f"{r['namespace']}/{r['project']}")]
+
+
 def _hydrate(row: dict[str, Any]) -> dict[str, Any]:
-    conn = db.get_conn()
-    stats = conn.execute(
-        "SELECT COUNT(*) AS n, SUM(CASE WHEN repo_watch_id=? THEN 1 ELSE 0 END) AS auto"
-        " FROM reviews WHERE host=? AND namespace=? AND project=? AND archived=0",
-        (row["id"], row["host"], row["namespace"], row["project"]),
-    ).fetchone()
-    row["tracked"] = stats["n"] or 0
-    row["auto_tracked"] = stats["auto"] or 0
+    reviews = _reviews_under(repo_of(row), archived=False)
+    row["tracked"] = len(reviews)
+    row["auto_tracked"] = sum(1 for r in reviews if r["repo_watch_id"] == row["id"])
     row["checking"] = row["id"] in _checking
     return row
 
@@ -123,9 +143,12 @@ def repo_of(watch: dict[str, Any]) -> RepoRef:
     return RepoRef(watch["provider"], watch["host"], watch["namespace"], watch["project"])
 
 
-async def list_open(repo: RepoRef) -> list[PullSummary]:
+async def list_open(repo: RepoRef, reviewers: str = "") -> list[PullSummary]:
     provider = get_provider(repo)
     try:
+        # shortcut: newest 100 per reviewer, page through if anyone has more waiting
+        if names := _names(reviewers):
+            return await provider.list_open_pulls(repo, 100, names)
         return await provider.list_open_pulls(repo)
     finally:
         await provider.aclose()
@@ -141,17 +164,18 @@ async def create_watch(
         (repo.host, repo.namespace, repo.project),
     ).fetchone()
     if existing:
-        raise WatchError(f"{repo.full_path} already has a wakeup")
-
-    # Fail now, with the forge's own error, rather than at 3am.
-    await list_open(repo)
+        raise WatchError(f"{repo.full_path or repo.host} already has a wakeup")
 
     values = {
         "interval_minutes": 1440, "daily_at": "09:00", "mode": "", "engine": "",
         "include_drafts": 0, "rereview_on_push": 0, "target_branch": "", "authors": "",
-        "max_per_check": 3, "enabled": 1,
+        "reviewers": "", "max_per_check": 3, "enabled": 1,
         **_clean(fields),
     }
+    _check_scope(repo, values)
+    # Fail now, with the forge's own error, rather than at 3am.
+    await list_open(repo, values["reviewers"])
+
     wid = db.new_id("wake")
     ts = db.now()
     values["next_check_at"] = next_check(values)
@@ -159,18 +183,24 @@ async def create_watch(
         c.execute(
             "INSERT INTO repo_watches (id, provider, host, namespace, project, url, enabled,"
             " interval_minutes, daily_at, mode, engine, include_drafts, rereview_on_push,"
-            " target_branch, authors, max_per_check, baseline_at, next_check_at,"
-            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " target_branch, authors, reviewers, max_per_check, baseline_at, next_check_at,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 wid, repo.provider, repo.host, repo.namespace, repo.project, repo.web_url,
                 values["enabled"], values["interval_minutes"], values["daily_at"],
                 values["mode"], values["engine"], values["include_drafts"],
                 values["rereview_on_push"], values["target_branch"], values["authors"],
+                values["reviewers"],
                 values["max_per_check"], "" if include_existing else ts,
                 values["next_check_at"], ts, ts,
             ),
         )
     return get_watch(wid)
+
+
+def _check_scope(repo: RepoRef, values: dict[str, Any]) -> None:
+    if not repo.project and not values["reviewers"]:
+        raise WatchError(f"all of {repo.host} is too much to watch: name a repository or a reviewer")
 
 
 def update_watch(watch_id: str, fields: dict[str, Any]) -> dict[str, Any]:
@@ -179,6 +209,7 @@ def update_watch(watch_id: str, fields: dict[str, Any]) -> dict[str, Any]:
     if not values:
         return watch
     merged = {**watch, **values}
+    _check_scope(repo_of(watch), merged)
     if {"interval_minutes", "daily_at", "enabled"} & values.keys():
         values["next_check_at"] = next_check(merged)
     sets = ", ".join(f"{k}=?" for k in values)
@@ -198,12 +229,15 @@ def delete_watch(watch_id: str) -> None:
 
 # ── checking ──────────────────────────────────────────────────────────────
 
-def _tracked(repo: RepoRef) -> dict[int, dict[str, Any]]:
-    rows = db.get_conn().execute(
-        "SELECT * FROM reviews WHERE host=? AND namespace=? AND project=?",
-        (repo.host, repo.namespace, repo.project),
-    ).fetchall()
-    return {int(r["number"]): dict(r) for r in rows}
+def _tracked(repo: RepoRef) -> dict[tuple[str, int], dict[str, Any]]:
+    """Reviews keyed by (repo path, number): a group's projects reuse numbers."""
+    return {
+        (f"{r['namespace']}/{r['project']}", int(r["number"])): r for r in _reviews_under(repo)
+    }
+
+
+def _key(repo: RepoRef, pr: PullSummary) -> tuple[str, int]:
+    return (pr.path or repo.full_path, pr.number)
 
 
 async def preview(watch_id: str) -> list[dict[str, Any]]:
@@ -212,10 +246,11 @@ async def preview(watch_id: str) -> list[dict[str, Any]]:
     repo = repo_of(watch)
     tracked = _tracked(repo)
     out = []
-    for pr in await list_open(repo):
-        review = tracked.get(pr.number)
+    for pr in await list_open(repo, watch["reviewers"]):
+        review = tracked.get(_key(repo, pr))
         out.append({
-            "number": pr.number, "title": pr.title, "author": pr.author, "draft": pr.draft,
+            "number": pr.number, "path": pr.path or repo.full_path, "title": pr.title,
+            "author": pr.author, "draft": pr.draft,
             "base_ref": pr.base_ref, "created_at": pr.created_at, "web_url": pr.web_url,
             "review_id": review["id"] if review else None,
             "skip": _skip_reason(watch, pr, tracked_review=review),
@@ -230,10 +265,12 @@ def _skip_reason(
         return "draft"
     if watch["target_branch"] and pr.base_ref != watch["target_branch"]:
         return f"targets {pr.base_ref}"
-    authors = {a.strip().lower() for a in (watch["authors"] or "").split(",") if a.strip()}
+    authors = {a.lower() for a in _names(watch["authors"])}
     if authors and pr.author.lower() not in authors:
         return "author not in the list"
     if tracked_review is None:
+        if watch["reviewers"]:
+            return ""  # someone is waiting on you, however long ago it was opened
         baseline, created = _parse_ts(watch["baseline_at"]), _parse_ts(pr.created_at)
         if baseline and created and created < baseline:
             return "opened before the wakeup"
@@ -254,17 +291,18 @@ async def check(watch_id: str, *, trigger: str = "schedule") -> dict[str, Any]:
     errors: list[str] = []
     paused = ""  # set when a spend cap stops this check
     try:
-        pulls = await list_open(repo)
+        pulls = await list_open(repo, watch["reviewers"])
         tracked = _tracked(repo)
         # Oldest first, so a backlog drains in the order it arrived.
         for pr in sorted(pulls, key=lambda p: p.created_at):
-            review = tracked.get(pr.number)
+            review = tracked.get(_key(repo, pr))
             if _skip_reason(watch, pr, tracked_review=review):
                 continue
             if review is not None:
                 moved = (watch["rereview_on_push"] and pr.head_sha
                          and review["head_sha"] and pr.head_sha != review["head_sha"])
-                if not moved or service.active_run(review["id"]):
+                unreviewed = watch["reviewers"] and service.latest_run(review["id"]) is None
+                if not (moved or unreviewed) or service.active_run(review["id"]):
                     continue
             if len(started) >= watch["max_per_check"]:
                 deferred += 1
@@ -276,7 +314,7 @@ async def check(watch_id: str, *, trigger: str = "schedule") -> dict[str, Any]:
             try:
                 started.append(await _review_pull(watch, repo, pr, review))
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"#{pr.number}: {type(exc).__name__}: {exc}")
+                errors.append(f"{pr.path or repo.full_path} #{pr.number}: {type(exc).__name__}: {exc}")
     except Exception as exc:  # noqa: BLE001
         errors.append(f"{type(exc).__name__}: {exc}")
         pulls = []
@@ -326,9 +364,9 @@ async def _review_pull(
         review["id"], trigger="schedule",
         mode=watch["mode"] or None, engine=watch["engine"] or None,
     )
-    db.log_event(review["id"], run["id"], "wakeup", f"{repo.full_path} #{pr.number}")
+    db.log_event(review["id"], run["id"], "wakeup", f"{pr.path or repo.full_path} #{pr.number}")
     return {"review_id": review["id"], "run_id": run["id"], "number": pr.number,
-            "title": pr.title, "rereview": rereview}
+            "path": pr.path or repo.full_path, "title": pr.title, "rereview": rereview}
 
 
 async def run_due() -> None:

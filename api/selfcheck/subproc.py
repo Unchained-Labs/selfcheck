@@ -73,6 +73,9 @@ async def run_cli(
         stdin=asyncio.subprocess.PIPE if stdin_text is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        # An event is one line, and a file the engine read is inside it. The
+        # default of 64 KiB failed the whole run on the first large file.
+        limit=64 * 1024 * 1024,
     )
     log_fh = log_path.open("w", encoding="utf-8") if log_path else None
     stderr_buf: list[str] = []

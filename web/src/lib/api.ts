@@ -1,5 +1,5 @@
 import type {
-  CheckResult, Comparison, DiffPayload, NoteMessage, RepoRules, EngineId, Mode, Note, NoteStatus, OpenPull, Review, ReviewDetail,
+  CheckResult, Comparison, DiffPayload, NoteMessage, RepoRules, EngineId, Mode, Note, NoteStatus, OpenPull, Review, ReviewDetail, SendEvent,
   Run, SettingsSnapshot, SettingsValues, Severity, Status, Wakeup, WakeupSettings,
 } from './types'
 
@@ -107,6 +107,10 @@ export const api = {
 
   exportMarkdown: (id: string, includeResolved = false) =>
     req<string>(api.exportUrl(id, includeResolved)),
+
+  sendReview: (
+    id: string, review: { event: SendEvent; body: string; head_sha: string; note_ids: string[] },
+  ) => req<{ inline: number; in_body: number }>(`/api/reviews/${id}/send`, body(review)),
 
   analytics: () => req<AnalyticsData>('/api/analytics'),
 

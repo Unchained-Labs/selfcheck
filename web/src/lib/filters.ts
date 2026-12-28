@@ -1,8 +1,29 @@
 /** Filters for the Reviews tab. They live in the URL (#/reviews?author=…), so
  *  any number on the dashboard can link to exactly the PRs behind it. */
 
-import { repoKey } from './labels'
+import { isRunning, repoKey } from './labels'
 import type { Review, Severity } from './types'
+
+/** Where a PR stands with you, which is not the same as its state on the forge. */
+export type Stage = 'todo' | 'running' | 'outdated' | 'unsent' | 'sent' | 'over'
+
+export function stageOf(r: Review): Stage {
+  const run = r.latest_run
+  if (isRunning(run?.status)) return 'running'
+  if (r.state === 'merged' || r.state === 'closed') return 'over'
+  if (run?.status !== 'done') return 'todo'
+  if (run.head_sha && r.head_sha && run.head_sha !== r.head_sha) return 'outdated'
+  return r.last_sent && r.last_sent.head_sha === r.head_sha ? 'sent' : 'unsent'
+}
+
+export const STAGE_LABEL: Record<Stage, string> = {
+  todo: 'To review',
+  running: 'Reviewing',
+  outdated: 'New commits',
+  unsent: 'Not sent',
+  sent: 'Sent',
+  over: 'Merged or closed',
+}
 
 export interface ReviewFilters {
   q?: string
@@ -14,6 +35,7 @@ export interface ReviewFilters {
   mode?: string          // depth of the latest run
   trigger?: string       // what started the latest run
   verdict?: string
+  stage?: Stage
   state?: string         // open | merged | closed | draft
   source?: 'wakeup' | 'manual'
   since?: string         // ISO; with `event`, when it happened
@@ -22,7 +44,7 @@ export interface ReviewFilters {
 }
 
 const KEYS: (keyof ReviewFilters)[] = [
-  'q', 'repo', 'author', 'person', 'severity', 'engine', 'mode', 'trigger', 'verdict', 'state',
+  'q', 'repo', 'author', 'person', 'severity', 'engine', 'mode', 'trigger', 'verdict', 'stage', 'state',
   'source', 'since', 'until', 'event',
 ]
 
@@ -51,6 +73,8 @@ function names(raw: unknown): string[] {
   return []
 }
 
+export const reviewersOf = (r: Review) => names((r as unknown as Record<string, unknown>).reviewers)
+
 export const peopleOf = (r: Review) => [
   ...names((r as unknown as Record<string, unknown>).assignees),
   ...names((r as unknown as Record<string, unknown>).reviewers),
@@ -59,6 +83,18 @@ export const peopleOf = (r: Review) => [
 /** When the PR was added, and when it was last reviewed. */
 const addedAt = (r: Review) => r.created_at || r.updated_at
 const reviewedAt = (r: Review) => r.latest_run?.finished_at || r.latest_run?.created_at || ''
+
+/** When a PR was last reviewed, or added if never. Not `updated_at`: every
+ *  background sync bumps that, which would make everything "just now". */
+export const lastUsed = (r: Review) => r.latest_run?.created_at || r.created_at || r.updated_at
+
+/** The values a filter can take, most common first. */
+export function options(reviews: Review[], of: (r: Review) => string[]): { value: string; count: number }[] {
+  const n = new Map<string, number>()
+  for (const r of reviews) for (const v of new Set(of(r))) if (v) n.set(v, (n.get(v) ?? 0) + 1)
+  return [...n].map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+}
 
 export function applyFilters(reviews: Review[], f: ReviewFilters): Review[] {
   const q = f.q?.trim().toLowerCase()
@@ -72,6 +108,7 @@ export function applyFilters(reviews: Review[], f: ReviewFilters): Review[] {
     if (f.mode && r.latest_run?.mode !== f.mode) return false
     if (f.trigger && r.latest_run?.trigger !== f.trigger) return false
     if (f.verdict && r.latest_run?.verdict !== f.verdict) return false
+    if (f.stage && stageOf(r) !== f.stage) return false
     if (f.state && (f.state === 'draft' ? !r.draft : r.state !== f.state || !!r.draft)) return false
     if (f.source === 'wakeup' && !r.repo_watch_id) return false
     if (f.source === 'manual' && r.repo_watch_id) return false

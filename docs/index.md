@@ -20,8 +20,8 @@ branches — reviewed by the coding agent you already have.
 
 <div class="sc-grid" markdown>
 
-<div class="sc-card" markdown>**:material-shield-check-outline: Never writes to a forge**
-<p>GET-only HTTP, a git allowlist, a chmod read-only checkout. Notes stay on your machine until you copy them.</p></div>
+<div class="sc-card" markdown>**:material-shield-check-outline: Never writes to a forge on its own**
+<p>GET-only HTTP, a git allowlist, a chmod read-only checkout. Notes stay on your machine until you copy or send them.</p></div>
 
 <div class="sc-card" markdown>**:material-robot-outline: Any engine**
 <p>Claude Code, Codex, Cursor Agent, the Anthropic API, or any OpenAI-compatible endpoint — Ollama included.</p></div>

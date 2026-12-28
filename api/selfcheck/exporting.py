@@ -1,11 +1,8 @@
-"""Render a review as markdown you can paste anywhere yourself.
-
-selfcheck deliberately stops here: it produces text for a human to copy. It has
-no code path that sends anything back to a forge.
-"""
+"""Render a review, or one note, as markdown."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from . import service
@@ -84,6 +81,26 @@ def review_markdown(review_id: str, include_resolved: bool = False) -> str:
         out += ["_No open notes._", ""]
 
     return "\n".join(out).rstrip() + "\n"
+
+
+def note_comment(note: dict[str, Any], *, with_location: bool = False) -> str:
+    """One note as a review comment. Mirrors noteToMarkdown in web/src/lib/noteText.ts."""
+    start, end = note["line_start"], note["line_end"] or note["line_start"]
+    out = []
+    if with_location and note["file_path"]:
+        lines = f":{start}" + (f"-{end}" if end != start else "") if start else ""
+        out.append(f"`{note['file_path']}{lines}`")
+    out.append(f"**{SEVERITY_LABEL.get(note['severity'], note['severity'])} — {note['category']}**"
+               f" {note['title']}".rstrip())
+    if note["body"].strip():
+        out += ["", note["body"].strip()]
+    if note["suggestion"].strip():
+        # One-click suggestions replace the commented line, so only when it is that one line.
+        applies = not with_location and start and start == end and note["side"] == "new"
+        longest = max(map(len, re.findall(r"`+", note["suggestion"])), default=0)
+        fence = "`" * max(3, longest + 1)
+        out += ["", fence + ("suggestion" if applies else ""), note["suggestion"].rstrip(), fence]
+    return "\n".join(out)
 
 
 def _note_md(note: dict[str, Any], path: str) -> list[str]:

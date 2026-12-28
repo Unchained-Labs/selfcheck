@@ -1,17 +1,33 @@
-"""HTTP client that is structurally incapable of mutating a remote forge.
+"""HTTP clients for the forges.
 
-Every provider call goes through :class:`ReadOnlyClient`. It refuses any verb
-other than GET/HEAD, so a bug elsewhere in selfcheck cannot turn into a comment,
-approval, merge, or label change on someone's pull request.
+Everything selfcheck does on its own goes through :class:`ReadOnlyClient`. It
+refuses any verb other than GET/HEAD, so a bug elsewhere in selfcheck cannot
+turn into a comment, approval, merge, or label change on someone's pull request.
+
+:class:`ReviewClient` is the one exception, for a review a person chose to send.
+It can reach the review endpoints listed in REVIEW_WRITES and no others.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 SAFE_METHODS = frozenset({"GET", "HEAD"})
+
+
+# Submit a review, nothing else: no merge, close, label, edit or push.
+REVIEW_WRITES = re.compile(
+    r"POST /repos/[^/?#]+/[^/?#]+/pulls/\d+/reviews"
+    r"|POST /projects/[^/?#]+/merge_requests/\d+/(?:draft_notes(?:/bulk_publish)?|approve)"
+    r"|DELETE /projects/[^/?#]+/merge_requests/\d+/draft_notes/\d+"
+)
+
+
+class ReviewNotSent(RuntimeError):
+    """The forge refused (part of) a review, or never answered."""
 
 
 class WriteAttemptBlocked(RuntimeError):
@@ -56,3 +72,28 @@ class ReadOnlyClient:
 
     async def __aexit__(self, *exc: Any) -> None:
         await self.aclose()
+
+
+class ReviewClient(ReadOnlyClient):
+    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        verb = method.upper()
+        if REVIEW_WRITES.fullmatch(f"{verb} {url}"):
+            # A redirected POST can silently become a GET, which would look like success.
+            return await self._client.request(verb, url, follow_redirects=False, **kwargs)
+        return await super().request(method, url, **kwargs)
+
+    async def write(self, method: str, url: str, payload: dict[str, Any] | None = None) -> Any:
+        try:
+            resp = await self.request(method, url, json=payload)
+        except httpx.TransportError as exc:
+            raise ReviewNotSent(
+                f"no answer from the forge ({type(exc).__name__}). It may have gone through:"
+                " check there before sending again"
+            ) from exc
+        if not resp.is_success:
+            hint = ""
+            if resp.status_code in (401, 403):
+                hint = (" Sending needs a token that can write: `repo` or Pull requests:"
+                        " Read and write on GitHub, `api` on GitLab.")
+            raise ReviewNotSent(f"the forge said {resp.status_code}: {resp.text[:500]}{hint}")
+        return resp.json() if resp.content else None

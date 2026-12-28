@@ -1,12 +1,14 @@
-"""GitHub / GitHub Enterprise provider. Read-only."""
+"""GitHub / GitHub Enterprise provider. Read-only, except `send_review`."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
 from urllib.parse import quote
 
 from ..config import get_settings
-from .base import PullMeta, PullRef, PullSummary, RepoRef
-from .http import ReadOnlyClient
+from .base import LineComment, PullMeta, PullRef, PullSummary, RepoRef
+from .http import ReadOnlyClient, ReviewClient
 
 
 def _api_base(host: str) -> str:
@@ -24,10 +26,11 @@ class GitHubProvider:
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "selfcheck/0.1 (read-only)",
+            "User-Agent": "selfcheck/0.1",
         }
         if token:
             headers["Authorization"] = f"Bearer {token}"
+        self._headers = headers
         self._client = ReadOnlyClient(_api_base(host), headers)
         self._token = token
 
@@ -85,26 +88,56 @@ class GitHubProvider:
         resp.raise_for_status()
         return resp.text
 
-    async def list_open_pulls(self, repo: RepoRef, limit: int = 50) -> list[PullSummary]:
+    async def list_open_pulls(
+        self, repo: RepoRef, limit: int = 50, reviewers: Sequence[str] = ()
+    ) -> list[PullSummary]:
+        if reviewers:
+            return await self._list_awaiting(repo, limit, reviewers)
         pulls = await self._client.get_json(
             f"/repos/{quote(repo.namespace)}/{quote(repo.project)}/pulls",
             params={"state": "open", "sort": "created", "direction": "desc",
                     "per_page": min(limit, 100)},
         )
-        return [
-            PullSummary(
-                number=int(p["number"]),
-                title=p.get("title") or "",
-                author=((p.get("user") or {}).get("login")) or "",
-                draft=bool(p.get("draft")),
-                base_ref=((p.get("base") or {}).get("ref")) or "",
-                head_sha=((p.get("head") or {}).get("sha")) or "",
-                created_at=p.get("created_at") or "",
-                updated_at=p.get("updated_at") or "",
-                web_url=p.get("html_url") or repo.pull_url(int(p["number"])),
+        return [_summary(p, repo.full_path) for p in pulls]
+
+    async def _list_awaiting(
+        self, repo: RepoRef, limit: int, reviewers: Sequence[str]
+    ) -> list[PullSummary]:
+        """Open PRs whose review is requested from any of `reviewers`.
+
+        GitHub drops someone from this once they have reviewed. A user also
+        matches through a team they are on.
+        """
+        found: dict[str, None] = {}
+        for who in reviewers:
+            qualifier = "team-review-requested" if "/" in who else "review-requested"
+            q = f"is:pr is:open archived:false {qualifier}:{who}"
+            if repo.project:
+                q += f" repo:{repo.full_path}"
+            page = await self._client.get_json(
+                "/search/issues",
+                params={"q": q, "sort": "created", "order": "desc", "per_page": min(limit, 100)},
             )
-            for p in pulls
+            for item in page["items"]:
+                path = item["repository_url"].split("/repos/", 1)[1]
+                found[f"{path}/pulls/{item['number']}"] = None
+        # Search results carry neither the head commit nor the target branch.
+        return [
+            _summary(await self._client.get_json(f"/repos/{pull}"), pull.rsplit("/pulls/", 1)[0])
+            for pull in found
         ]
+
+    async def whoami(self) -> str:
+        return (await self._client.get_json("/user"))["login"]
+
+    async def send_review(
+        self, ref: PullRef, *, event: str, body: str, comments: list[LineComment], head_sha: str
+    ) -> None:
+        payload: dict[str, Any] = {"commit_id": head_sha, "event": event.upper(), "body": body}
+        payload["comments"] = [_review_comment(c) for c in comments]
+        path = f"/repos/{quote(ref.namespace)}/{quote(ref.project)}/pulls/{ref.number}/reviews"
+        async with ReviewClient(_api_base(self.host), self._headers) as client:
+            await client.write("POST", path, payload)
 
     def authenticated_clone_url(self, host: str, clone_url: str) -> str:
         if not clone_url or not self._token:
@@ -113,3 +146,28 @@ class GitHubProvider:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+def _summary(p: dict, path: str) -> PullSummary:
+    return PullSummary(
+        number=int(p["number"]),
+        title=p.get("title") or "",
+        author=((p.get("user") or {}).get("login")) or "",
+        draft=bool(p.get("draft")),
+        base_ref=((p.get("base") or {}).get("ref")) or "",
+        head_sha=((p.get("head") or {}).get("sha")) or "",
+        created_at=p.get("created_at") or "",
+        updated_at=p.get("updated_at") or "",
+        web_url=p.get("html_url") or "",
+        path=path,
+    )
+
+
+def _review_comment(c: LineComment) -> dict[str, Any]:
+    new = c.side == "new"
+    side = "RIGHT" if new else "LEFT"
+    out: dict[str, Any] = {"path": c.new_path, "body": c.body, "side": side,
+                           "line": c.new_line if new else c.old_line}
+    if c.start_line:
+        out |= {"start_line": c.start_line, "start_side": side}
+    return out

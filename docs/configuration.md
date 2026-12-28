@@ -17,6 +17,7 @@ secret; **Reset** in the app returns to it.
 | `SELFCHECK_DAILY_BUDGET_USD` / `_MONTHLY_` | `0` (none) | ✓ |
 | `ANTHROPIC_API_KEY`, `SELFCHECK_OPENAI_API_KEY` | — | presence only |
 | `GITHUB_TOKEN`, `GITLAB_TOKEN`, `SELFCHECK_HOST_TOKENS` | — | presence only |
+| `SELFCHECK_SEND_AS` — only account to send from, `github.com=octocat,…` | the token's | — |
 | `SELFCHECK_HOST` / `SELFCHECK_PORT` | `127.0.0.1` / `7777` | — |
 | `SELFCHECK_DATA_DIR` | `./data` | — |
 | `SELFCHECK_CLONE_ENABLED` | `1` | — |

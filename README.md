@@ -17,9 +17,9 @@ structured review notes next to the diff.
 Built for reviewing your own work before you ask for eyes on it, and for getting
 oriented in someone else's PR faster.
 
-**selfcheck never writes to a forge.** No comments, no approvals, no merges, no
-labels. Notes live in a local SQLite file, and the only way one leaves is you
-copying markdown out of it.
+**selfcheck never writes to a forge on its own.** Notes live in a local SQLite
+file, and one leaves only when you copy it or press **Send** on a review you have
+read. It cannot merge, close or label anything.
 
 ![The dashboard](docs/assets/media/screenshot-dashboard.png)
 
@@ -46,8 +46,14 @@ second opinion, wakeups, and switching engines — on the
 - **Wakeups** — point selfcheck at a repository and a time ("daily at 09:00")
   and every new PR is reviewed before you get to it. Filters for target
   branch, authors and drafts; optional re-review when new commits land; a cap
-  on reviews per check so a busy morning does not become a big bill.
-- **Organised by repository** — the sidebar groups reviews by repo; the Home
+  on reviews per check so a busy morning does not become a big bill. Or name
+  yourself as the reviewer, and whatever is waiting on you is reviewed first.
+- **Send it** — approve, request changes or comment on GitHub or GitLab from the
+  review page, with the findings you pick on their lines.
+- **See what needs you** — the Reviews page shows each PR as a card with its
+  verdict, findings, size and people, split into *to review*, *new commits*,
+  *not sent* and *sent*. Filter by author, reviewer or repository, or switch to
+  a table. The sidebar lists reviews by time or by repository, and the Home
   dashboard shows activity, findings, engine performance and the developers
   you review, and every number on it opens the matching reviews.
 - **Review a branch before you push** — paste a local repository path
@@ -151,6 +157,10 @@ picked up with no configuration.
 | GitHub | classic PAT with `repo` (read), or fine-grained with **Pull requests: Read-only** + **Contents: Read-only** |
 | GitLab | `read_api` + `read_repository` |
 
+To use **Send…**, the token must be able to write: *Pull requests: Read and
+write* on GitHub (classic `repo` already can), `api` on GitLab. With read scopes
+everything else works and a send is refused.
+
 GitLab's newer fine-grained tokens grant permissions per resource, and one that
 reads merge requests may still be refused on `/projects/:id` or `/user`. That is
 fine: selfcheck treats those as enrichment and falls back to deriving the clone
@@ -217,6 +227,10 @@ It is deliberately conservative about spending:
 - *Re-review on push* is off by default; with it on, a tracked PR whose head
   moved is reviewed again at the wakeup's cadence, not on every commit.
 
+To cover what *you* are asked to review, fill in **Only waiting on reviewers**
+with your username and use a repository, a GitLab group, or just `gitlab.com` as
+the target. See [Wakeups](docs/wakeups.md#following-a-reviewer).
+
 Listing a repository's open PRs is a `GET`, through the same read-only client
 as everything else. A wakeup missed while selfcheck was not running fires as
 soon as it starts again. **Check now** runs one immediately; **Open PRs** shows
@@ -261,8 +275,13 @@ may report $0.
 
 ### Getting the notes out
 
-selfcheck never posts anything, so copying is the handoff. There are four
-places to copy from, and they produce different text on purpose:
+**Send…** on a review posts it as you: approve, request changes or comment, with
+an editable message and the open notes you tick. Notes go on their lines; one
+whose line is not in the diff goes in the message. New commits since you looked
+stop the send. On GitLab the comments are published together as one review.
+
+Or copy. There are four places to copy from, and they produce different text on
+purpose:
 
 | where | gives you |
 | --- | --- |
@@ -314,8 +333,10 @@ This is the part worth being specific about, because "it only reads" is easy to
 say and easy to get wrong.
 
 1. **Forge traffic.** Every GitHub/GitLab call goes through `ReadOnlyClient`,
-   which raises `WriteAttemptBlocked` on any verb other than `GET`/`HEAD`. There
-   is no code path that can issue a POST to a forge, including by mistake.
+   which raises `WriteAttemptBlocked` on any verb other than `GET`/`HEAD`. The
+   exception is **Send**, which only you can press: its client allows the
+   endpoints that submit a review and no others, so it cannot merge, close or
+   label. Nothing scheduled and no engine can reach it.
 2. **Git.** `workspace._git` refuses any subcommand outside a fixed allowlist —
    `push`, `commit`, `tag` and friends are not on it. Every mirror also has
    `remote.origin.pushurl` pinned to `selfcheck://read-only`, so even a
@@ -337,8 +358,8 @@ say and easy to get wrong.
 5. **The checkout.** Worktrees are `chmod`-ed read-only before Claude is pointed
    at them, so a write would fail at the filesystem even if everything above
    were bypassed.
-6. **Export.** The only way a note leaves selfcheck is you copying markdown from
-   `Copy notes` or `GET /api/reviews/<id>/export.md`.
+6. **Export.** A note leaves selfcheck only when you send it, or copy markdown
+   from `Copy notes` or `GET /api/reviews/<id>/export.md`.
 
 `scripts/test.sh` runs a suite that asserts each of these.
 `scripts/smoke-ui.sh` drives a real browser against a running instance to

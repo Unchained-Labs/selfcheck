@@ -21,12 +21,12 @@ DESCRIPTION = """\
 selfcheck is a local, read-only review workbench for GitHub pull requests and
 GitLab merge requests.
 
-**It never writes to a forge.** Provider traffic goes through a client that
-refuses any verb other than GET/HEAD, repo mirrors have their push URL pinned to
+**It never writes to a forge on its own.** Provider traffic goes through a client
+that refuses any verb other than GET/HEAD; the one exception is a review you send
+yourself with the Send button. Repo mirrors have their push URL pinned to
 a non-URL, and the Claude process that reviews your code runs with `Write`,
 `Edit`, `Bash`, `WebFetch` and MCP all disabled against a chmod-read-only
-checkout. Review notes live in a local SQLite file; exporting them means copying
-markdown yourself.
+checkout. Review notes live in a local SQLite file until you send or copy them.
 
 Reviews run on a choice of engine (Claude Code, Codex, Cursor Agent, the
 Anthropic API, or any OpenAI-compatible endpoint) at one of three depths

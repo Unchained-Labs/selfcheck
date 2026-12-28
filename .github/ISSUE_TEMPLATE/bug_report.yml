@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. **If it is a way to make selfcheck write to a forge or outside its checkout, please use a [private security advisory](https://github.com/Unchained-Labs/selfcheck/security/advisories/new) instead.**
+        Thanks for the report. **If it is a way to make selfcheck write to a forge without someone pressing Send, or outside its checkout, please use a [private security advisory](https://github.com/Unchained-Labs/selfcheck/security/advisories/new) instead.**
   - type: textarea
     id: what
     attributes:

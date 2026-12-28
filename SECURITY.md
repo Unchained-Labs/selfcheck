@@ -3,10 +3,13 @@
 ## What counts
 
 selfcheck makes one promise above all others: **it never writes to GitHub or
-GitLab, and the review engine cannot write to the code it reads.** The most
+GitLab unless you press Send, and the review engine cannot write to the code it reads.** The most
 important reports are ways around that, for example:
 
-- an HTTP request to a forge with a verb other than `GET`/`HEAD`;
+- an HTTP request to a forge with a verb other than `GET`/`HEAD`, except the
+  review endpoints in `REVIEW_WRITES` after a person pressed Send;
+- a review sent by anything other than that button, or saying something the
+  dialog did not show;
 - a `git` command outside the allowlist in `api/selfcheck/workspace.py`, or a
   push that reaches a remote;
 - a review engine (CLI or API) writing to the checkout or the filesystem, or
