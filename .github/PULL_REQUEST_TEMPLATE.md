@@ -9,7 +9,7 @@
 ## Read-only promise
 
 <!-- Does this touch forge HTTP, git, an engine's sandbox or tools, or local
-     repositories? If so, say how the promise still holds and which test shows it. -->
+     repositories? Only a person pressing Send may post to a forge. If so, say how the promise still holds and which test shows it. -->
 
 ## Checklist
 

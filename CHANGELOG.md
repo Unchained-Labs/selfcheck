@@ -8,6 +8,21 @@ add your change under **Unreleased** in the same pull request.
 
 ## [Unreleased]
 
+### Added
+
+- **Wakeups that follow a reviewer.** Name yourself (or anyone, or a GitHub team)
+  and every open PR/MR waiting on you that selfcheck has not reviewed is reviewed
+  on schedule, across a repository, a GitLab group, or a whole host.
+- **Wakeups on a GitLab group**, covering every project under it.
+- **Send a review.** Approve, request changes or comment on GitHub or GitLab from
+  the review page, with the findings you pick on their lines. Needs a token with
+  write access.
+
+### Changed
+
+- The read-only promise is now "never writes on its own": Send is the one
+  exception, limited to the endpoints that submit a review.
+
 ## [0.4.0] - 2026-10-30
 
 ### Changed

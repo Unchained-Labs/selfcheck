@@ -5,7 +5,7 @@ import {
   type Range,
 } from '../lib/analytics'
 import type { ReviewFilters } from '../lib/filters'
-import { engineLabel, isRunning, MODE_LABEL, nsLabel, scheduleLabel } from '../lib/labels'
+import { engineLabel, isRunning, MODE_LABEL, nsLabel, scheduleLabel, wakeupCovers } from '../lib/labels'
 import { duration, timeAgo } from '../lib/time'
 import type { Review, Status, Wakeup } from '../lib/types'
 import type { Page } from './Sidebar'
@@ -315,7 +315,7 @@ export function Overview({
         <Card title="Recently used repositories" subtitle="Ranked by last activity. The rest are in the sidebar.">
           <div className="recent-repos">
             {model.repos.slice(0, 5).map((r) => {
-              const wake = wakeups.find((w) => `${w.host}/${w.namespace}/${w.project}` === r.key)
+              const wake = wakeups.find((w) => wakeupCovers(w, r.key))
               return (
                 <button key={r.key} className="recent-repo" onClick={() => onFilter({ repo: r.key })} title="All reviews in this repository">
                   <span className="recent-name">
@@ -572,13 +572,13 @@ function GettingStarted({
       done: tokens.length > 0,
       title: 'Connect GitHub or GitLab',
       body: tokens.length
-        ? <>Read-only tokens found for {tokens.map((t) => <code key={t.host}>{t.host}</code>).reduce<ReactNode[]>((a, c, i) => (i ? [...a, ', ', c] : [c]), [])}.</>
+        ? <>Tokens found for {tokens.map((t) => <code key={t.host}>{t.host}</code>).reduce<ReactNode[]>((a, c, i) => (i ? [...a, ', ', c] : [c]), [])}.</>
         : <>Put a read-scoped <code>GITHUB_TOKEN</code> or <code>GITLAB_TOKEN</code> in <code>.env</code> and restart. Public repos work without one.</>,
     },
     {
       done: false,
       title: 'Review your first pull request',
-      body: <>Paste a pull request or merge request link — or a local repository path, to check a branch before you push. It is reviewed against a read-only checkout; nothing is posted back.</>,
+      body: <>Paste a pull request or merge request link — or a local repository path, to check a branch before you push. It is reviewed against a read-only checkout; nothing is posted unless you send it.</>,
       action: undefined,
     },
     {

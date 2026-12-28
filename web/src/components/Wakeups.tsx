@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../lib/api'
 import {
-  engineLabel, forgeName, MODE_LABEL, prWord, repoKey, scheduleLabel, timeUntil,
+  engineLabel, forgeName, MODE_LABEL, prWord, repoKey, repoPath, scheduleLabel, timeUntil, wakeupCovers, wakeupName,
 } from '../lib/labels'
 import { timeAgo } from '../lib/time'
 import type { EngineId, Mode, OpenPull, Review, Status, Wakeup, WakeupSettings } from '../lib/types'
@@ -32,7 +32,7 @@ export function WakeupsPage({
   // Arriving from a repo's alarm icon: open its wakeup, or offer to make one.
   useEffect(() => {
     if (!focusRepo) return
-    const existing = wakeups.find((w) => repoKey(w) === focusRepo)
+    const existing = wakeups.find((w) => wakeupCovers(w, focusRepo))
     if (existing) {
       document.getElementById(`wake-${existing.id}`)?.scrollIntoView({ block: 'center' })
     } else {
@@ -50,7 +50,8 @@ export function WakeupsPage({
           <h1><Icon name="alarm" size={20} /> Wakeups</h1>
           <p className="muted">
             selfcheck checks these repositories on a schedule and reviews new pull requests as
-            they appear. It only reads from the forge: nothing is ever posted back.
+            they appear, or whatever is waiting on a reviewer you name. A wakeup only reads from
+            the forge: it never posts.
           </p>
         </div>
         <button className="btn primary" onClick={() => { setPrefill(''); setEditing('new') }}>
@@ -79,7 +80,7 @@ export function WakeupsPage({
             wakeup={w}
             reviews={reviews}
             status={status}
-            highlighted={focusRepo === repoKey(w)}
+            highlighted={!!focusRepo && wakeupCovers(w, focusRepo)}
             onEdit={() => setEditing(w)}
             onChanged={onChanged}
             onOpenReview={onOpenReview}
@@ -116,9 +117,10 @@ function WakeupCard({
   const [busy, setBusy] = useState('')
   const [pulls, setPulls] = useState<OpenPull[] | null>(null)
   const [showPulls, setShowPulls] = useState(false)
+  const wPath = repoPath(w)
 
   const repoReviews = useMemo(
-    () => reviews.filter((r) => repoKey(r) === repoKey(w)),
+    () => reviews.filter((r) => wakeupCovers(w, repoKey(r))),
     [reviews, w],
   )
 
@@ -162,13 +164,13 @@ function WakeupCard({
   }
 
   const remove = async () => {
-    if (!window.confirm(`Stop waking up for ${w.namespace}/${w.project}? Reviews it already started are kept.`)) return
+    if (!window.confirm(`Stop waking up for ${wakeupName(w)}? Reviews it already started are kept.`)) return
     await api.deleteWakeup(w.id)
     onChanged()
   }
 
   const track = async (p: OpenPull) => {
-    setBusy(`track-${p.number}`)
+    setBusy(`track-${p.web_url}`)
     try {
       const { review } = await api.addReview(p.web_url, {
         review_now: true,
@@ -192,9 +194,9 @@ function WakeupCard({
         <span className="wake-repo">
           <Icon name="repo" />
           <a href={w.url} target="_blank" rel="noreferrer">
-<strong>{w.project}</strong>
+            <strong>{w.project || w.host}</strong>
           </a>
-          <span className="faint truncate">{w.namespace} · {forgeName(w.provider)}{w.host.includes('.com') ? '' : ` · ${w.host}`}</span>
+          <span className="faint truncate">{w.project ? w.namespace : 'every repository'} · {forgeName(w.provider)}{w.host.includes('.com') ? '' : ` · ${w.host}`}</span>
         </span>
         <span className={`pill pill-${state}`}>
           {state === 'checking' ? <Spinner size={11} /> : <span className="status-dot" />}
@@ -228,7 +230,8 @@ function WakeupCard({
         {!!w.include_drafts && <span className="chip">includes drafts</span>}
         {w.target_branch && <span className="chip"><Icon name="branch" size={12} /> into {w.target_branch}</span>}
         {w.authors && <span className="chip">by {w.authors}</span>}
-        <span className="chip faint">{repoReviews.length} tracked</span>
+        {w.reviewers && <span className="chip"><Icon name="eye" size={12} /> waiting on {w.reviewers}</span>}
+        <span className="chip faint">{w.reviewers ? w.auto_tracked : repoReviews.length} tracked</span>
       </div>
 
       <div className="wake-actions">
@@ -253,8 +256,10 @@ function WakeupCard({
           {busy === 'pulls' && !pulls && <div className="faint pull-empty"><Spinner /> Asking {forgeName(w.provider)}…</div>}
           {pulls && !pulls.length && <div className="faint pull-empty">No open {prWord(w.provider)}s.</div>}
           {pulls?.map((p) => (
-            <div key={p.number} className="pull-row">
-              <span className="mono faint">#{p.number}</span>
+            <div key={p.web_url} className="pull-row">
+              <span className="mono faint" title={p.path}>
+                {p.path && p.path !== wPath ? p.path.slice(wPath ? wPath.length + 1 : 0) : ''}#{p.number}
+              </span>
               <span className="truncate pull-title" title={p.title}>
                 {p.draft && <span className="chip xs">draft</span>} {p.title}
               </span>
@@ -267,7 +272,7 @@ function WakeupCard({
                 <>
                   <span className="faint pull-skip">{p.skip}</span>
                   <button className="btn xs" disabled={!!busy} onClick={() => track(p)} title="Track and review it now anyway">
-                    {busy === `track-${p.number}` ? <Spinner size={11} /> : 'Review'}
+                    {busy === `track-${p.web_url}` ? <Spinner size={11} /> : 'Review'}
                   </button>
                 </>
               ) : (
@@ -301,6 +306,7 @@ function WakeupForm({
   const [includeExisting, setIncludeExisting] = useState(false)
   const [branch, setBranch] = useState(wakeup?.target_branch ?? '')
   const [authors, setAuthors] = useState(wakeup?.authors ?? '')
+  const [reviewers, setReviewers] = useState(wakeup?.reviewers ?? '')
   const [maxPer, setMaxPer] = useState(wakeup?.max_per_check ?? 3)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -318,6 +324,7 @@ function WakeupForm({
       rereview_on_push: rereview,
       target_branch: branch.trim(),
       authors: authors.trim(),
+      reviewers: reviewers.trim(),
       max_per_check: maxPer,
     }
     try {
@@ -328,7 +335,7 @@ function WakeupForm({
         const { wakeup: created } = await api.addWakeup(url.trim(), {
           ...settings, provider, include_existing: includeExisting,
         })
-        onSaved(`Waking up for ${created.namespace}/${created.project} — ${scheduleLabel(created).toLowerCase()}`)
+        onSaved(`Waking up for ${wakeupName(created)} — ${scheduleLabel(created).toLowerCase()}`)
       }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e))
@@ -342,7 +349,7 @@ function WakeupForm({
       <div className="modal wide" role="dialog" aria-label={wakeup ? 'Edit wakeup' : 'New wakeup'}>
         <h2>
           <Icon name="alarm" size={16} />
-          {wakeup ? <>Wakeup for <span className="mono">{wakeup.namespace}/{wakeup.project}</span></> : 'New wakeup'}
+          {wakeup ? <>Wakeup for <span className="mono">{wakeupName(wakeup)}</span></> : 'New wakeup'}
         </h2>
         <div className="content">
           {error && <div className="banner err">{error}</div>}
@@ -356,7 +363,7 @@ function WakeupForm({
                   className="input"
                   autoFocus
                   value={url}
-                  placeholder="https://github.com/owner/repo  or  gl:group/project"
+                  placeholder="github.com/owner/repo, a GitLab group, or just gitlab.com"
                   onChange={(e) => setUrl(e.target.value)}
                 />
                 <select className="input" style={{ width: 130 }} value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="Forge">
@@ -365,7 +372,7 @@ function WakeupForm({
                   <option value="gitlab">GitLab</option>
                 </select>
               </div>
-              <span className="hint">A pull request link works too. Pick the forge only for a self-hosted host whose name says neither.</span>
+              <span className="hint">A pull request link works too. With reviewers below, just the host covers every repository. Pick the forge only for a self-hosted host whose name says neither.</span>
             </div>
           )}
 
@@ -413,6 +420,12 @@ function WakeupForm({
             </select>
           </div>
 
+          <div className="field">
+            <label htmlFor="wk-reviewers">Only waiting on reviewers</label>
+            <input id="wk-reviewers" className="input" value={reviewers} placeholder="anyone — or usernames: alice, bob" onChange={(e) => setReviewers(e.target.value)} />
+            <span className="hint">Reviews every open one they are a reviewer of that selfcheck has not reviewed yet, however old. On GitHub, org/team works too.</span>
+          </div>
+
           <div className="form-grid">
             <div className="field">
               <label htmlFor="wk-branch">Only into branch</label>
@@ -433,7 +446,7 @@ function WakeupForm({
               <input type="checkbox" checked={includeDrafts} onChange={(e) => setIncludeDrafts(e.target.checked)} />
               Include drafts
             </label>
-            {!wakeup && (
+            {!wakeup && !reviewers.trim() && (
               <label className="check-label">
                 <input type="checkbox" checked={includeExisting} onChange={(e) => setIncludeExisting(e.target.checked)} />
                 Also review the ones already open (otherwise only new ones from now on)

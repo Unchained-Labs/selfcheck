@@ -49,6 +49,10 @@ selfcheck reads `GITHUB_TOKEN` / `GITLAB_TOKEN` from the environment or
 | GitHub | classic PAT with `repo` (read), or fine-grained *Pull requests: Read* + *Contents: Read* |
 | GitLab | `read_api` + `read_repository` |
 
+To use **Send…**, the token must be able to write: *Pull requests: Read and
+write* on GitHub (classic `repo` already can), `api` on GitLab. With read scopes
+everything else works and a send is refused.
+
 Self-hosted instances take `SELFCHECK_HOST_TOKENS={"gitlab.corp.io":"glpat-…"}`.
 Nothing ever prints a token; `/api/status` only says whether one is set.
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .base import (
+    LineComment,
     Provider,
     PullMeta,
     PullRef,
@@ -12,15 +13,17 @@ from .base import (
 )
 from .github import GitHubProvider
 from .gitlab import GitLabProvider
-from .http import WriteAttemptBlocked
+from .http import ReviewNotSent, WriteAttemptBlocked
 from .local import LocalProvider
 
 __all__ = [
+    "LineComment",
     "Provider",
     "PullMeta",
     "PullRef",
     "PullSummary",
     "RepoRef",
+    "ReviewNotSent",
     "UnsupportedUrl",
     "WriteAttemptBlocked",
     "parse_pull_url",

@@ -102,15 +102,27 @@ class WakeupSettings(BaseModel):
         default=None, description="Also re-review tracked PRs whose head moved")
     target_branch: str | None = Field(default=None, description="Only PRs into this branch")
     authors: str | None = Field(default=None, description="Comma-separated usernames")
+    reviewers: str | None = Field(
+        default=None,
+        description="Comma-separated usernames (or GitHub org/team): only PRs waiting on one of"
+                    " them, however old, that have no selfcheck review yet")
     max_per_check: int | None = Field(default=None, ge=1, le=25)
 
 
 class AddWakeup(WakeupSettings):
-    url: str = Field(description="Repository URL (a PR link works too), or gh:owner/repo")
+    url: str = Field(description="Repository URL (a PR link works too), gh:owner/repo, a GitLab"
+                                 " group, or, with `reviewers`, just the host")
     provider: Literal["github", "gitlab", ""] = Field(
         default="", description="Needed only for a self-hosted host named neither")
     include_existing: bool = Field(
         default=False, description="Also review PRs that are already open now")
+
+
+class SendReview(BaseModel):
+    event: Literal["approve", "request_changes", "comment"]
+    head_sha: str = Field(min_length=1, description="The commit you looked at; refused if it moved")
+    body: str = Field(default="", max_length=60_000, description="Required unless approving")
+    note_ids: list[str] = Field(default_factory=list, description="Notes to send with it")
 
 
 class SecondOpinion(BaseModel):

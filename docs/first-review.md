@@ -18,7 +18,8 @@ and the files the engine opens as it goes. When it finishes:
 - **Notes** lists them all, filterable by severity.
 
 Resolve, dismiss or mark findings *won't fix*; edit them; add your own by
-clicking a line number. **Copy** gives you markdown to paste into the real
-review — selfcheck never posts anything.
+clicking a line number. **Send…** posts an approval, a change
+request or comments as you, with the findings you pick on their lines; **Copy**
+gives you markdown to paste instead. Nothing is posted until you do.
 
 Press ++question++ for every shortcut.

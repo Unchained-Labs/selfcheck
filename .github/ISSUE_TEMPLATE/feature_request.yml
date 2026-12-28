@@ -18,5 +18,5 @@ body:
     attributes:
       label: Read-only
       options:
-        - label: This keeps selfcheck read-only towards GitHub and GitLab.
+        - label: This keeps selfcheck from writing to GitHub or GitLab unless a person presses Send.
           required: true

@@ -1,5 +1,4 @@
-/** Copying text out is the whole point of selfcheck — it never posts anything
- *  itself — so this path has to work everywhere rather than only on the happy
+/** Copying is how text leaves selfcheck without a write token, so this path has to work everywhere rather than only on the happy
  *  modern-browser-with-focus case. */
 
 export type CopyResult = 'ok' | 'failed'

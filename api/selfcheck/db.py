@@ -191,6 +191,9 @@ CREATE TABLE IF NOT EXISTS repo_rules (
 # Columns added after the first release. CREATE TABLE IF NOT EXISTS leaves an
 # existing table alone, so an older database gets these through ALTER TABLE.
 MIGRATIONS: dict[str, dict[str, str]] = {
+    "repo_watches": {
+        "reviewers": "TEXT DEFAULT ''",       # comma-separated; '' = whoever reviews
+    },
     "reviews": {
         "mode": "TEXT DEFAULT ''",            # preferred mode for this PR; '' = default
         "engine": "TEXT DEFAULT ''",

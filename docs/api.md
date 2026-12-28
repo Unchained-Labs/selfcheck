@@ -14,6 +14,7 @@ Code skill does.
 | `POST` | `/api/reviews/{id}/runs` | run a review; `{"mode", "engine"}` optional |
 | `POST` | `/api/reviews/{id}/second-opinion` | another engine, same change |
 | `GET` | `/api/reviews/{id}/compare` | second opinion vs the review |
+| `POST` | `/api/reviews/{id}/send` | post an approval, change request or comment as you; for the UI, never for an agent |
 | `PATCH` | `/api/notes/{id}` | re-triage: status, severity, text |
 | `POST` | `/api/notes/{id}/ask` | a question about a finding |
 | `GET` `POST` | `/api/wakeups` | repository wakeups |

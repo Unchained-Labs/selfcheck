@@ -1,7 +1,8 @@
 # Contributing to selfcheck
 
 Thanks for helping. selfcheck is small on purpose, and its one hard rule is
-that it **never writes to a forge**. Every contribution keeps that true.
+that it **never writes to a forge on its own**: the only thing that posts is a
+person pressing Send on a review. Every contribution keeps that true.
 
 ## Set up
 

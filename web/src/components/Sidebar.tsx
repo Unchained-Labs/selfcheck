@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { engineLabel, isRunning, nsLabel, repoKey, scheduleLabel } from '../lib/labels'
+import { engineLabel, isRunning, nsLabel, repoKey, scheduleLabel, wakeupCovers } from '../lib/labels'
 import { timeAgo } from '../lib/time'
 import type { ThemePref } from '../lib/theme'
 import type { Review, Severity, Status, Wakeup } from '../lib/types'
@@ -91,9 +91,9 @@ export function Sidebar({
       g.reviews.push(r)
       if (lastUsed(r) > g.latest) g.latest = lastUsed(r)
     }
-    for (const w of wakeups) {
-      const g = byKey.get(repoKey(w))
-      if (g) g.wakeup = w
+    // A repo's own wakeup wins over a GitLab group wakeup that also covers it.
+    for (const g of byKey.values()) {
+      g.wakeup = wakeups.find((w) => repoKey(w) === g.key) ?? wakeups.find((w) => wakeupCovers(w, g.key))
     }
     // Repos and the PRs inside them both rank by last use.
     for (const g of byKey.values()) g.reviews.sort((a, b) => lastUsed(b).localeCompare(lastUsed(a)))
@@ -119,8 +119,8 @@ export function Sidebar({
         <div className="brand">
           <img className="logo" src="/mark.svg" alt="" width={26} height={26} />
           <span className="brand-name">selfcheck</span>
-          <span className="ro" title="selfcheck never writes to GitHub or GitLab">
-            <Icon name="shield" size={11} /> read-only
+          <span className="ro" title="Nothing reaches GitHub or GitLab unless you send it">
+            <Icon name="shield" size={11} /> you send
           </span>
         </div>
 

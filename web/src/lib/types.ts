@@ -150,6 +150,15 @@ export interface ReviewDetail {
   file_states: Record<string, FileState>
   latest_run: Run | null
   runs: Run[]
+  last_sent: SentReview | null
+}
+
+export type SendEvent = 'approve' | 'request_changes' | 'comment'
+
+export interface SentReview {
+  event: SendEvent
+  head_sha: string
+  created_at: string
 }
 
 export interface RunEvent {
@@ -216,6 +225,8 @@ export interface Wakeup {
   rereview_on_push: number
   target_branch: string
   authors: string
+  /** Comma-separated; only PRs waiting on one of them. '' = whoever reviews. */
+  reviewers: string
   max_per_check: number
   baseline_at: string
   last_checked_at: string
@@ -238,11 +249,14 @@ export interface WakeupSettings {
   rereview_on_push?: boolean
   target_branch?: string
   authors?: string
+  reviewers?: string
   max_per_check?: number
 }
 
 export interface OpenPull {
   number: number
+  /** Repository it lives in — a project under the group, for a GitLab group wakeup. */
+  path: string
   title: string
   author: string
   draft: boolean

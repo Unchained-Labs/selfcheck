@@ -7,8 +7,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
-from .. import exporting, service, workspace
-from ..models import AddReview, FileViewed, ReviewFlags
+from .. import exporting, sending, service, workspace
+from ..models import AddReview, FileViewed, ReviewFlags, SendReview
 from ..providers import UnsupportedUrl
 from ..providers.local import looks_local
 
@@ -63,6 +63,7 @@ async def get_review(review_id: str) -> dict[str, Any]:
         "file_states": service.file_states(review_id),
         "latest_run": service.latest_run(review_id),
         "runs": service.list_runs(review_id),
+        "last_sent": sending.last_sent(review_id),
     }
 
 
@@ -95,6 +96,19 @@ async def sync(review_id: str) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"review": review, "head_changed": review.get("head_changed", False)}
+
+
+@router.post("/{review_id}/send",
+             summary="Approve, request changes or comment on the forge. For a person, never an agent")
+async def send(review_id: str, body: SendReview) -> dict[str, Any]:
+    try:
+        return await sending.send_review(review_id, **body.model_dump())
+    except service.NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except sending.CannotSend as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"could not send the review: {exc}") from exc
 
 
 @router.get("/{review_id}/diff", summary="Structured diff: files → hunks → lines")

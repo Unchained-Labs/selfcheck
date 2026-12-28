@@ -1181,6 +1181,9 @@ td.code.empty-half, td.mark.empty-half { background: var(--bg-inset); }
 .modal.wide { width: min(640px, 100%); }
 .modal h2 { margin: 0; padding: 16px 20px; border-bottom: 1px solid var(--border); font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
 .modal .content { padding: 18px 20px; display: grid; gap: 14px; }
+.send-notes { display: grid; gap: 6px; max-height: 220px; overflow-y: auto; }
+.send-notes .check-label { min-width: 0; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--fg); }
+.send-notes .sev-chip { flex: none; }
 .modal .foot { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
 
 .field { display: grid; gap: 6px; }

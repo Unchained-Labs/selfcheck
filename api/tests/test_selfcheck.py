@@ -784,6 +784,7 @@ def test_init_db_upgrades_an_older_database_in_place(tmp_path, monkeypatch):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(reviews)")}
         assert {"mode", "engine", "repo_watch_id"} <= cols
         assert {"mode", "engine"} <= {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
+        assert "reviewers" in {r[1] for r in conn.execute("PRAGMA table_info(repo_watches)")}
         assert conn.execute("SELECT id FROM reviews").fetchall() == [("rev_old",)]
         conn.close()
     finally:
@@ -1009,7 +1010,7 @@ def _wakeup(temp_db, monkeypatch, pulls, **overrides):
 
     listing = [PullSummary(**p) for p in pulls]
 
-    async def fake_list(_repo):
+    async def fake_list(_repo, _reviewers=""):
         return listing
 
     started: list[str] = []
@@ -1079,7 +1080,7 @@ def test_wakeup_rereviews_on_push_only_when_asked(temp_db, monkeypatch):
     with temp_db.tx() as c:
         c.execute("UPDATE reviews SET head_sha=? WHERE number=1", ("1" * 40,))
 
-    async def moved(_repo):
+    async def moved(_repo, _reviewers=""):
         return [PullSummary(**{**_pr(1), "head_sha": "2" * 40})]
 
     monkeypatch.setattr(watches, "list_open", moved)
@@ -1098,6 +1099,69 @@ def test_wakeup_rejects_a_duplicate_and_a_bad_schedule(temp_db, monkeypatch):
         watches.update_watch(watch["id"], {"daily_at": "25:00"})
 
 
+def test_gitlab_wakeup_on_a_group_lists_its_projects_merge_requests(monkeypatch):
+    """A group path 404s on the project endpoint; the group endpoint answers."""
+    import httpx
+
+    from selfcheck.providers import parse_repo_url
+    from selfcheck.providers.gitlab import GitLabProvider
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        if path.startswith("/api/v4/projects/"):
+            return httpx.Response(404, json={"message": "404 Project Not Found"})
+        assert path.startswith("/api/v4/groups/acme%2Fsi%2Fautonomy/merge_requests")
+        return httpx.Response(200, json=[
+            {"iid": 7, "title": "a", "references": {"full": "acme/si/autonomy/nav!7"},
+             "web_url": "https://gitlab.com/acme/si/autonomy/nav/-/merge_requests/7"},
+            {"iid": 7, "title": "b",
+             "web_url": "https://gitlab.com/acme/si/autonomy/sub/plan/-/merge_requests/7"},
+        ])
+
+    repo = parse_repo_url("https://gitlab.com/acme/si/autonomy")
+    provider = GitLabProvider("gitlab.com")
+    provider._client._client = httpx.AsyncClient(
+        base_url="https://gitlab.com/api/v4", transport=httpx.MockTransport(handler),
+    )
+    pulls = asyncio.run(provider.list_open_pulls(repo))
+    assert [(p.path, p.number) for p in pulls] == [
+        ("acme/si/autonomy/nav", 7), ("acme/si/autonomy/sub/plan", 7),
+    ]
+
+
+def test_group_wakeup_tracks_same_numbered_mrs_in_different_projects(temp_db, monkeypatch):
+    from selfcheck import service, watches
+    from selfcheck.providers import PullSummary, RepoRef, UnsupportedUrl, parse_repo_url
+
+    def mr(path, n):
+        return PullSummary(number=n, title=path, created_at="2030-01-01T00:00:00Z",
+                           web_url=f"https://gitlab.com/{path}/-/merge_requests/{n}", path=path)
+
+    listing = [mr("acme/grp/one", 1), mr("acme/grp/sub/two", 1)]
+
+    async def fake_list(_repo, _reviewers=""):
+        return listing
+
+    async def fake_sync(review_id):
+        return service.get_review(review_id)
+
+    monkeypatch.setattr(watches, "list_open", fake_list)
+    monkeypatch.setattr(service, "sync_review", fake_sync)
+    monkeypatch.setattr(service, "create_run", lambda rid, **kw: {"id": f"run_{rid}"})
+    watch = asyncio.run(watches.create_watch("https://gitlab.com/acme/grp", include_existing=True))
+
+    first = asyncio.run(watches.check(watch["id"]))
+    assert sorted(s["path"] for s in first["started"]) == ["acme/grp/one", "acme/grp/sub/two"]
+    assert asyncio.run(watches.check(watch["id"]))["started"] == [], "each MR is reviewed once"
+    assert watches.get_watch(watch["id"])["tracked"] == 2
+
+    top = parse_repo_url("https://gitlab.com/acme")
+    assert top == RepoRef("gitlab", "gitlab.com", "", "acme") and top.full_path == "acme"
+    assert top.contains("acme/grp/one") and not top.contains("acme-other/x")
+    with pytest.raises(UnsupportedUrl):
+        parse_repo_url("https://github.com/just-an-owner")
+
+
 def test_wakeup_only_ever_reads_from_the_forge():
     """Listing PRs goes through the same GET-only client as everything else."""
     import inspect
@@ -1109,6 +1173,251 @@ def test_wakeup_only_ever_reads_from_the_forge():
         list_src = src.split("async def list_open_pulls", 1)[1].split("\n    def ", 1)[0]
         assert "self._client.get_json(" in list_src
         assert "post(" not in src.lower() and "put(" not in src.lower()
+        assert "ReviewClient(" not in src.split("async def send_review", 1)[0], "reads stay GET-only"
+
+
+def _forge(monkeypatch, handler):
+    """Serve every forge call from `handler(method, path, params, json)`."""
+    import json
+
+    import httpx
+
+    real, calls = httpx.AsyncClient, []
+
+    def respond(request):
+        path = request.url.raw_path.decode().split("?")[0].removeprefix("/api/v4")
+        payload = json.loads(request.content) if request.content else None
+        calls.append((request.method, path, payload))
+        out = handler(request.method, path, dict(request.url.params), payload)
+        return out if isinstance(out, httpx.Response) else httpx.Response(200, json=out)
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(respond), **kw))
+    return calls
+
+
+def test_reviewer_wakeup_takes_old_and_tracked_prs_but_reviews_each_once(temp_db, monkeypatch):
+    from selfcheck import service
+
+    pulls = [_pr(1, created="2000-01-01T00:00:00Z"), _pr(2), _pr(3), _pr(4)]
+    watches, watch, _ = _wakeup(temp_db, monkeypatch, pulls, reviewers="@guilyx, acme/core",
+                                max_per_check=10)
+    assert watch["reviewers"] == "guilyx, acme/core"
+    service.create_or_get_review(_pr(2)["web_url"])  # tracked, never reviewed
+    reviewed = service.create_or_get_review(_pr(3)["web_url"])["id"]
+    archived = service.create_or_get_review(_pr(4)["web_url"])["id"]
+    service.set_flags(archived, archived=True)
+
+    def record(review_id, trigger="manual", guidance="", **_kw):
+        rid = temp_db.new_id("run")
+        with temp_db.tx() as c:
+            c.execute("INSERT INTO runs (id, review_id, status, trigger, created_at)"
+                      " VALUES (?,?,'done',?,?)", (rid, review_id, trigger, temp_db.now()))
+        return {"id": rid}
+
+    record(reviewed)
+    monkeypatch.setattr(service, "create_run", record)
+    first = asyncio.run(watches.check(watch["id"]))
+    assert [s["number"] for s in first["started"]] == [1, 2] and not first["errors"]
+    assert asyncio.run(watches.check(watch["id"]))["started"] == []
+
+
+def test_whole_host_wakeup_needs_a_reviewer(temp_db, monkeypatch):
+    from selfcheck import watches
+
+    async def fake_list(_repo, _reviewers=""):
+        return []
+
+    monkeypatch.setattr(watches, "list_open", fake_list)
+    with pytest.raises(watches.WatchError, match="too much"):
+        asyncio.run(watches.create_watch("https://gitlab.com"))
+    with pytest.raises(watches.WatchError, match="not a username"):
+        asyncio.run(watches.create_watch("https://gitlab.com", reviewers="Ada Lovelace"))
+    watch = asyncio.run(watches.create_watch("https://gitlab.com", reviewers="guilyx"))
+    assert watches.repo_of(watch).contains("any/group/project")
+    with pytest.raises(watches.WatchError, match="too much"):
+        watches.update_watch(watch["id"], {"reviewers": ""})
+
+
+def test_reviewer_listing_asks_the_forge_per_reviewer(monkeypatch):
+    from selfcheck.providers import RepoRef
+    from selfcheck.providers.github import GitHubProvider
+    from selfcheck.providers.gitlab import GitLabProvider
+
+    queries = []
+
+    def handler(_method, path, params, _json):
+        queries.append((path, params.get("reviewer_username") or params.get("q")))
+        if path == "/merge_requests":
+            assert params["scope"] == "all"
+            return [{"iid": 7, "web_url": "https://gitlab.com/a/b/-/merge_requests/7"}]
+        if path == "/search/issues":
+            return {"items": [{"number": 3, "repository_url": "https://api.github.com/repos/o/r"}]}
+        return {"number": 3, "head": {"sha": "abc"}, "base": {"ref": "main"}}
+
+    _forge(monkeypatch, handler)
+    mrs = asyncio.run(GitLabProvider("gitlab.com").list_open_pulls(
+        RepoRef("gitlab", "gitlab.com", "", ""), 100, ["ann", "bob"]))
+    assert [(m.path, m.number) for m in mrs] == [("a/b", 7)], "both review it; it is listed once"
+    assert queries == [("/merge_requests", "ann"), ("/merge_requests", "bob")]
+
+    queries.clear()
+    prs = asyncio.run(GitHubProvider("github.com").list_open_pulls(
+        RepoRef("github", "github.com", "o", "r"), 100, ["ann", "o/core"]))
+    assert [(p.path, p.number, p.head_sha, p.base_ref) for p in prs] == [("o/r", 3, "abc", "main")]
+    assert "review-requested:ann repo:o/r" in queries[0][1]
+    assert "team-review-requested:o/core" in queries[1][1]
+
+
+# ── sending a review ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("method", "url"), [
+    ("PUT", "/repos/o/r/pulls/1/merge"), ("POST", "/repos/o/r/issues/1/comments"),
+    ("PATCH", "/repos/o/r/pulls/1"), ("POST", "/repos/o/r/pulls/1/reviews/../merge"),
+    ("PUT", "/projects/a%2Fb/merge_requests/1/merge"), ("PUT", "/projects/a%2Fb/merge_requests/1"),
+    ("DELETE", "/projects/a%2Fb/merge_requests/1"), ("POST", "/projects/a%2Fb/merge_requests/1/notes"),
+])
+def test_review_client_can_do_nothing_but_review(method, url):
+    from selfcheck.providers.http import ReviewClient
+
+    with pytest.raises(WriteAttemptBlocked):
+        asyncio.run(ReviewClient("https://x.io", {}).request(method, url))
+
+
+def test_nothing_automatic_can_send_a_review():
+    from pathlib import Path
+
+    import selfcheck
+
+    root = Path(selfcheck.__file__).parent
+    users = {str(p.relative_to(root)) for p in root.rglob("*.py")
+             if "send_review" in p.read_text() or "ReviewClient(" in p.read_text()}
+    assert users == {"sending.py", "routes/reviews.py", "providers/base.py", "providers/http.py",
+                     "providers/github.py", "providers/gitlab.py"}
+
+
+SEND_DIFF = """\
+diff --git a/a.py b/a.py
+--- a/a.py
++++ b/a.py
+@@ -10,3 +10,4 @@
+ ctx
+-old
++new
++more
+ tail
+"""
+
+
+def _sendable(temp_db, monkeypatch, url):
+    from selfcheck import service
+
+    rid = service.create_or_get_review(url)["id"]
+    with temp_db.tx() as c:
+        c.execute("UPDATE reviews SET head_sha='h1', base_sha='b1' WHERE id=?", (rid,))
+
+    async def fake_sync(review_id):
+        return service.get_review(review_id)
+
+    async def fake_diff(_review_id):
+        return to_payload(parse_unified_diff(SEND_DIFF))
+
+    monkeypatch.setattr(service, "sync_review", fake_sync)
+    monkeypatch.setattr(service, "fetch_diff_payload", fake_diff)
+    notes = service.add_notes(rid, [
+        {"file": "a.py", "line_start": 11, "title": "added", "body": "/merge", "suggestion": "x"},
+        {"file": "a.py", "line_start": 11, "side": "old", "title": "removed"},
+        {"file": "a.py", "line_start": 10, "line_end": 13, "title": "range"},
+        {"file": "a.py", "line_start": 99, "title": "outside"},
+    ], anchor_sha="h1")
+    return rid, [n["id"] for n in sorted(notes, key=lambda n: ["added", "removed", "range", "outside"].index(n["title"]))]
+
+
+def test_send_to_github_is_one_review_pinned_to_the_commit(temp_db, monkeypatch):
+    from selfcheck import sending
+
+    rid, ids = _sendable(temp_db, monkeypatch, "gh:o/r#5")
+    calls = _forge(monkeypatch, lambda *_: {"id": 1})
+    sent = asyncio.run(sending.send_review(
+        rid, event="request_changes", head_sha="h1", body="Please fix", note_ids=ids))
+
+    [(method, path, payload)] = calls
+    assert (method, path) == ("POST", "/repos/o/r/pulls/5/reviews")
+    assert payload["event"] == "REQUEST_CHANGES" and payload["commit_id"] == "h1"
+    assert [(c["side"], c["line"], c.get("start_line")) for c in payload["comments"]] == [
+        ("RIGHT", 11, None), ("LEFT", 11, None), ("RIGHT", 13, 10)]
+    assert "```suggestion\nx\n```" in payload["comments"][0]["body"]
+    assert payload["body"].startswith("Please fix") and "`a.py:99`" in payload["body"]
+    assert sent["inline"] == 3 and sent["in_body"] == 1
+    assert sending.last_sent(rid)["event"] == "request_changes"
+
+
+def test_send_refuses_what_you_have_not_seen(temp_db, monkeypatch):
+    from selfcheck import sending
+
+    rid, ids = _sendable(temp_db, monkeypatch, "gh:o/r#5")
+    calls = _forge(monkeypatch, lambda *_: {})
+    for bad in ({"event": "approve", "head_sha": "old"},
+                {"event": "comment", "head_sha": "h1"},
+                {"event": "approve", "head_sha": "h1", "note_ids": [*ids, "gone"]}):
+        with pytest.raises(sending.CannotSend):
+            asyncio.run(sending.send_review(rid, **bad))
+    assert calls == [] and sending.last_sent(rid) is None
+
+
+def _gitlab(refuse="", drafts=()):
+    import httpx
+
+    def handler(method, path, _params, _json):
+        if refuse and path.endswith(refuse) and method == "POST":
+            return httpx.Response(401, json={"message": "401 Unauthorized"})
+        if method == "GET" and path.endswith("draft_notes"):
+            return list(drafts)
+        if method == "GET":
+            return {"diff_refs": {"base_sha": "b1", "start_sha": "s1", "head_sha": "h1"}}
+        return httpx.Response(204) if method == "DELETE" or "bulk" in path else {"id": 42}
+
+    return handler
+
+
+def test_send_to_gitlab_drafts_then_approves_then_publishes(temp_db, monkeypatch):
+    from selfcheck import sending
+
+    rid, ids = _sendable(temp_db, monkeypatch, "gl:g/p!5")
+    calls = _forge(monkeypatch, _gitlab())
+    asyncio.run(sending.send_review(
+        rid, event="approve", head_sha="h1", body="ok\n/close", note_ids=ids[:3]))
+
+    writes = [(p.rsplit("/", 1)[1], j) for m, p, j in calls if m != "GET"]
+    assert [w[0] for w in writes] == ["draft_notes"] * 4 + ["approve", "bulk_publish"]
+    lines = [(w[1]["position"].get("old_line"), w[1]["position"].get("new_line"))
+             for w in writes[:3]]
+    assert lines == [(None, 11), (11, None), (12, 13)]
+    assert "\n\\/merge" in writes[0][1]["note"] and "```suggestion" not in writes[0][1]["note"]
+    assert writes[3][1] == {"note": "ok\n\\/close"}, "quick actions must not run"
+    assert writes[4][1] == {"sha": "h1"}
+
+    calls.clear()
+    asyncio.run(sending.send_review(rid, event="request_changes", head_sha="h1", body="no"))
+    assert calls[-1][2] == {"reviewer_state": "requested_changes"}
+
+
+def test_send_to_gitlab_leaves_nothing_behind_when_refused(temp_db, monkeypatch):
+    from selfcheck import sending
+    from selfcheck.providers import ReviewNotSent
+
+    rid, ids = _sendable(temp_db, monkeypatch, "gl:g/p!5")
+    with monkeypatch.context() as m:
+        calls = _forge(m, _gitlab(refuse="/approve"))
+        with pytest.raises(ReviewNotSent, match="needs a token"):
+            asyncio.run(sending.send_review(rid, event="approve", head_sha="h1", note_ids=ids[:1]))
+        assert calls[-1][0] == "DELETE" and not any("bulk" in p for _, p, _ in calls)
+    calls = _forge(monkeypatch, _gitlab(drafts=[{"id": 1}]))
+    with pytest.raises(ReviewNotSent, match="unpublished draft"):
+        asyncio.run(sending.send_review(rid, event="comment", head_sha="h1", body="hi"))
+    assert all(m == "GET" for m, _, _ in calls)
+    assert sending.last_sent(rid) is None
 
 
 # ── analytics ──────────────────────────────────────────────────────────────

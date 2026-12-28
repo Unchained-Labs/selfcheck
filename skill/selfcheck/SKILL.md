@@ -15,12 +15,12 @@ properly, and write notes back.
 ## Hard rules
 
 - **Never write to GitHub or GitLab.** No comments, no approvals, no merges, no
-  labels, no `gh pr review`, no `glab mr note`. selfcheck has no endpoint that
-  does this and neither do you, for this task. Notes live in selfcheck only.
+  labels, no `gh pr review`, no `glab mr note`. selfcheck's own
+  `POST /api/reviews/{id}/send` is off limits too: it is the user's Send button.
 - **Never modify the checkout.** It is chmod'ed read-only on purpose. Do not
   work around that. You are reviewing, not fixing.
-- If the user wants the review posted somewhere, hand them the markdown from
-  `export.md` and let them paste it.
+- If the user wants the review posted somewhere, point them to **Send…** on
+  the review page, or hand them the markdown from `export.md`.
 
 ## Finding the server
 

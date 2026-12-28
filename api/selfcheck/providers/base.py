@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import unquote, urlparse
@@ -63,12 +64,18 @@ class RepoRef:
 
     provider: str
     host: str
-    namespace: str
-    project: str
+    namespace: str         # "" for a top-level GitLab group
+    project: str           # repo name, or the last segment of a GitLab group path; "" = whole host
 
     @property
     def full_path(self) -> str:
-        return f"{self.namespace}/{self.project}"
+        return f"{self.namespace}/{self.project}" if self.namespace else self.project
+
+    def contains(self, path: str) -> bool:
+        """Whether a repository at `path` lives here: the repo itself, or, for a
+        GitLab group, any project under it. GitLab forbids a group and a
+        project at the same path, so the prefix cannot match a sibling."""
+        return not self.project or path == self.full_path or path.startswith(self.full_path + "/")
 
     @property
     def web_url(self) -> str:
@@ -92,6 +99,20 @@ class PullSummary:
     created_at: str = ""
     updated_at: str = ""
     web_url: str = ""
+    path: str = ""          # repo it lives in; differs from the listed one for a GitLab group
+
+
+@dataclass(slots=True)
+class LineComment:
+    """A comment on one diff line. An unchanged line has both numbers."""
+
+    body: str
+    old_path: str
+    new_path: str
+    old_line: int | None
+    new_line: int | None
+    side: str = "new"               # new | old
+    start_line: int | None = None   # first line of a range, on `side`
 
 
 class Provider(Protocol):
@@ -99,7 +120,12 @@ class Provider(Protocol):
 
     async def fetch_meta(self, ref: PullRef) -> PullMeta: ...
     async def fetch_diff(self, ref: PullRef, meta: PullMeta) -> str: ...
-    async def list_open_pulls(self, repo: RepoRef, limit: int = 50) -> list[PullSummary]: ...
+    async def list_open_pulls(
+        self, repo: RepoRef, limit: int = 50, reviewers: Sequence[str] = ()
+    ) -> list[PullSummary]: ...
+    async def send_review(
+        self, ref: PullRef, *, event: str, body: str, comments: list[LineComment], head_sha: str
+    ) -> None: ...
     def authenticated_clone_url(self, host: str, clone_url: str) -> str: ...
     async def aclose(self) -> None: ...
 
@@ -177,7 +203,8 @@ _REPO_PAGE = re.compile(r"/(?:-|pulls?|merge_requests|tree|blob|issues|commits?)
 
 def parse_repo_url(raw: str, provider: str = "") -> RepoRef:
     """Turn a pasted repository link (or a PR/MR link, or shorthand) into a
-    :class:`RepoRef`. `provider` settles a self-hosted host that names neither forge."""
+    :class:`RepoRef`. `provider` settles a self-hosted host that names neither forge.
+    A bare host is the whole forge: a ref with no project."""
     text = raw.strip()
     if not text:
         raise UnsupportedUrl("empty url")
@@ -191,10 +218,11 @@ def parse_repo_url(raw: str, provider: str = "") -> RepoRef:
     short = _REPO_SHORTHAND.match(text)
     if short:
         path = short.group("path").strip("/")
-        if "/" not in path:
+        is_github = short.group("kind").lower() in ("gh", "github")
+        if "/" not in path and is_github:
             raise UnsupportedUrl(f"shorthand needs owner/repo: {text!r}")
         namespace, _, project = path.rpartition("/")
-        if short.group("kind").lower() in ("gh", "github"):
+        if is_github:
             return RepoRef("github", "github.com", namespace, project)
         return RepoRef("gitlab", "gitlab.com", namespace, project)
 
@@ -206,8 +234,6 @@ def parse_repo_url(raw: str, provider: str = "") -> RepoRef:
         raise UnsupportedUrl(f"could not read a host from {raw!r}")
     path = _REPO_PAGE.sub("", unquote(parsed.path)).strip("/")
     path = path.removesuffix(".git")
-    if path.count("/") < 1:
-        raise UnsupportedUrl(f"{raw!r} does not name a repository (owner/repo)")
 
     kind = provider.lower()
     if not kind:
@@ -221,7 +247,11 @@ def parse_repo_url(raw: str, provider: str = "") -> RepoRef:
             )
     if kind not in ("github", "gitlab"):
         raise UnsupportedUrl(f"unknown provider {provider!r}")
+    if not path:
+        return RepoRef(kind, host, "", "")
     if kind == "github":
+        if "/" not in path:
+            raise UnsupportedUrl(f"{raw!r} does not name a repository (owner/repo)")
         owner, _, rest = path.partition("/")
         return RepoRef("github", host, owner, rest.split("/")[0])
     namespace, _, project = path.rpartition("/")

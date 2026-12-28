@@ -16,6 +16,7 @@ import { Icon } from './components/Icon'
 import { NoteComposer } from './components/NoteComposer'
 import { NotesPane } from './components/NotesPane'
 import { Overview } from './components/Overview'
+import { SendReview } from './components/SendReview'
 import { ReviewButton } from './components/ReviewButton'
 import { RunBar } from './components/RunBar'
 import { ShortcutsOverlay } from './components/ShortcutsOverlay'
@@ -110,6 +111,7 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(() => resolve(loadPref()))
   const [activeFile, setActiveFile] = useState<string | null>(null)
   const [busy, setBusy] = useState('')
+  const [sending, setSending] = useState(false)
   const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null)
   const [generalComposer, setGeneralComposer] = useState(false)
   const [showShortcuts, setShowShortcuts] = useState(false)
@@ -758,6 +760,15 @@ export function App() {
                   onRun={(pick) => void doReview(pick)}
                   onSaveDefaults={(pick) => void saveDefaults(pick)}
                 />
+                {review.provider !== 'local' && (
+                  <button
+                    className="btn sm"
+                    onClick={() => setSending(true)}
+                    title={`Approve, request changes or comment on ${forgeName(review.provider)}`}
+                  >
+                    <Icon name="note" size={13} /> Send…
+                  </button>
+                )}
                 <button
                   className="icon-btn"
                   onClick={() => setShowShortcuts(true)}
@@ -911,6 +922,19 @@ export function App() {
                   onAdd={() => setGeneralComposer(true)}
                 />
               </div>
+            )}
+
+            {sending && (
+              <SendReview
+                key={review.id}
+                review={review}
+                run={latestRun}
+                notes={openNotes}
+                lastSent={detail?.last_sent ?? null}
+                onClose={() => setSending(false)}
+                onSent={(message) => { setSending(false); refreshDetail(); flash(message) }}
+                onRefused={refreshDetail}
+              />
             )}
 
             {generalComposer && (
